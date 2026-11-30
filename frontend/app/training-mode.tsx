@@ -22,6 +22,7 @@ import TechniqueVideoPlayer from '../src/components/TechniqueVideoPlayer';
 import { localDateStr } from '../src/utils/dates';
 import { goBack } from '../src/utils/navigation';
 import { SLUG_TRANSLATIONS } from '../src/utils/bodyParts';
+import { openWhatsApp } from '../src/utils/whatsapp';
 import { installWebAudioUnlock, unlockWebAudio, playWebBeep, setSoundInSilentMode, SILENT_MODE_KEY } from '../src/utils/webAudio';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -705,29 +706,19 @@ export default function TrainingModeScreen() {
     }
   };
 
-  const sendWhatsAppMessage = async (cd: any) => {
+  // Resumen para WhatsApp. Se prepara ANTES de preguntar: en la web, WhatsApp solo se puede abrir justo al tocar
+  // el botón (si antes se espera al servidor, el móvil lo bloquea sin avisar).
+  const buildWhatsAppMessage = (cd: any, latestWellness: any = {}) => {
     const firstName = user?.name?.split(' ')[0] || 'Atleta';
     const todayLabel = new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' });
 
-    let fatigue = '?';
-    let sleep = '?';
-    let soreness = '?';
+    const fatigue = latestWellness.fatigue || '?';
+    const sleep = latestWellness.sleep_quality || '?';
+    const soreness = latestWellness.soreness || '?';
     let discomfortsText = '';
-
-    try {
-      const summary = await api.getSummary();
-      const latestWellness = summary?.latest_wellness || {};
-      fatigue = latestWellness.fatigue || '?';
-      sleep = latestWellness.sleep_quality || '?';
-      soreness = latestWellness.soreness || '?';
-      
-      const discomfortsObj = latestWellness.discomforts || {};
-      const discomfortsEntries = Object.entries(discomfortsObj);
-      if (discomfortsEntries.length > 0) {
-        discomfortsText = '\n\n  🤕 *Molestias Diarias:*\n' + discomfortsEntries.map(([k, v]) => `     - ${k}: ${String(v).toUpperCase()}`).join('\n');
-      }
-    } catch (e) {
-      console.log(e);
+    const discomfortsEntries = Object.entries(latestWellness.discomforts || {});
+    if (discomfortsEntries.length > 0) {
+      discomfortsText = '\n\n  🤕 *Molestias Diarias:*\n' + discomfortsEntries.map(([k, v]) => `     - ${k}: ${String(v).toUpperCase()}`).join('\n');
     }
 
     const trained = '✅ Completada';
@@ -780,8 +771,18 @@ export default function TrainingModeScreen() {
                     trainingDetails +
                     sessionDiscomfortsText;
 
-    Linking.openURL(`whatsapp://send?text=${encodeURIComponent(message)}`);
+    return message;
   };
+
+  // Pantalla "¿Enviar el resumen por WhatsApp?" (con el mensaje ya preparado)
+  const [shareMessage, setShareMessage] = useState<string | null>(null);
+  const [shareSent, setShareSent] = useState(false);
+  const sendSummaryNow = () => {
+    if (!shareMessage) return;
+    openWhatsApp(shareMessage);   // lo primero, directamente desde el toque
+    setShareSent(true);
+  };
+  const closeShare = () => { setShareMessage(null); setShareSent(false); goBack(router); };
 
     const handleFinish = async () => {
       if (workout.completed) { goBack(router); return; }
@@ -811,26 +812,11 @@ export default function TrainingModeScreen() {
           return; 
         }
   
-        // Si todo fue online, flujo normal con WhatsApp
-        if (Platform.OS === 'web') {
-          const send = window.confirm("¡Buen trabajo! ¿Quieres enviar el resumen de la sesión por WhatsApp a tu entrenador?");
-          if (send) {
-            await sendWhatsAppMessage(data);
-          }
-          goBack(router);
-        } else {
-          Alert.alert(
-            "¡Buen trabajo!",
-            "¿Quieres enviar el resumen de la sesión por WhatsApp a tu entrenador?",
-            [
-              { text: "No", style: "cancel", onPress: () => goBack(router) },
-              { text: "Sí", onPress: async () => {
-                  await sendWhatsAppMessage(data);
-                  goBack(router);
-              }}
-            ]
-          );
-        }
+        // Guardado: preparamos el resumen (con el último bienestar) y preguntamos si enviarlo por WhatsApp
+        let latestWellness: any = {};
+        try { latestWellness = (await api.getSummary())?.latest_wellness || {}; } catch (e) { console.log(e); }
+        setShareSent(false);
+        setShareMessage(buildWhatsAppMessage(data, latestWellness));
       } catch (e) { 
         Alert.alert("Error", "No se pudo guardar el entrenamiento."); 
       }
@@ -1866,7 +1852,44 @@ export default function TrainingModeScreen() {
       </SafeAreaView>
     );
   }
-  return main;
+  // ¿Enviar el resumen por WhatsApp? El botón abre WhatsApp directamente (el mensaje ya está preparado)
+  const shareModal = (
+    <Modal visible={shareMessage !== null} transparent animationType="fade" onRequestClose={closeShare}>
+      <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.6)', justifyContent: 'center', alignItems: 'center', padding: 20 }}>
+        <View style={{ width: '100%', maxWidth: 420, maxHeight: '90%', backgroundColor: colors.surface, borderRadius: 24, padding: 22 }}>
+          <View style={{ alignItems: 'center' }}>
+            <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: '#25D36620', alignItems: 'center', justifyContent: 'center', marginBottom: 12 }}>
+              <Ionicons name={shareSent ? 'checkmark' : 'logo-whatsapp'} size={34} color="#25D366" />
+            </View>
+            <Text style={{ fontSize: 20, fontWeight: '900', color: colors.textPrimary, textAlign: 'center' }}>{shareSent ? 'Abriendo WhatsApp…' : '¡Buen trabajo! Sesión guardada'}</Text>
+            <Text style={{ fontSize: 14, color: colors.textSecondary, textAlign: 'center', marginTop: 6, lineHeight: 20 }}>
+              {shareSent
+                ? 'Elige a tu entrenador en WhatsApp y pulsa enviar. Si no se ha abierto, vuelve a pulsar el botón.'
+                : '¿Quieres enviarle el resumen a tu entrenador por WhatsApp?'}
+            </Text>
+          </View>
+          <ScrollView style={{ maxHeight: 190, marginTop: 14, backgroundColor: colors.surfaceHighlight, borderRadius: 12 }} contentContainerStyle={{ padding: 12 }}>
+            <Text accessibilityLabel="Resumen que se enviará" style={{ fontSize: 12, lineHeight: 17, color: colors.textPrimary }}>{(shareMessage || '').replace(/\*/g, '')}</Text>
+          </ScrollView>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Enviar por WhatsApp" onPress={sendSummaryNow}
+            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#25D366', borderRadius: 14, paddingVertical: 15, marginTop: 16 }}>
+            <Ionicons name="logo-whatsapp" size={20} color="#FFF" />
+            <Text style={{ color: '#FFF', fontWeight: '900', fontSize: 16 }}>{shareSent ? 'Abrir WhatsApp otra vez' : 'Enviar por WhatsApp'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel={shareSent ? 'Hecho, volver' : 'Ahora no'} onPress={closeShare} style={{ alignItems: 'center', paddingVertical: 14, marginTop: 4 }}>
+            <Text style={{ color: shareSent ? colors.primary : colors.textSecondary, fontWeight: '800', fontSize: 15 }}>{shareSent ? 'Hecho, volver' : 'Ahora no'}</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+  );
+
+  return (
+    <>
+      {main}
+      {shareModal}
+    </>
+  );
 }
 
 const styles = StyleSheet.create({

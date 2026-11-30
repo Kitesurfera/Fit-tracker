@@ -15,6 +15,7 @@ import WellnessModal from '../../src/components/WellnessModal';
 import { syncManager } from '../../src/offline';
 import { useTrainer } from '../../src/context/TrainerContext';
 import { localDateStr, friendlyDate } from '../../src/utils/dates';
+import { openWhatsApp } from '../../src/utils/whatsapp';
 
 const DAILY_TIPS = [
   "El descanso es tan importante como tu serie más pesada.",
@@ -495,7 +496,7 @@ export default function HomeScreen() {
                     trainingDetails +
                     sessionDiscomfortsText;
 
-    Linking.openURL(`whatsapp://send?text=${encodeURIComponent(message)}`);
+    openWhatsApp(message);   // directamente desde el toque (en la web, si se espera antes, el móvil lo bloquea)
   };
 
   const todayOverview = useMemo(() => {
