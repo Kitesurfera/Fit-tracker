@@ -20,7 +20,9 @@ import { syncManager } from '../../src/offline';
 import { localDateStr } from '../../src/utils/dates';
 import { goBack } from '../../src/utils/navigation';
 import { unlockWebAudio, playWebBeep, playCountdownDemo, setSoundInSilentMode, SILENT_MODE_KEY } from '../../src/utils/webAudio';
-import { normalizePhone, formatPhone } from '../../src/utils/whatsapp';
+import { isValidIntlPhone } from '../../src/utils/whatsapp';
+import PhoneInput from '../../src/components/PhoneInput';
+import SummaryChannelsPicker from '../../src/components/SummaryChannelsPicker';
 
 const SPORT_ICON_MAP: Record<string, {icon: any, lib: string}> = {
   'kite': { icon: 'kitesurfing', lib: 'MaterialCommunity' },
@@ -55,10 +57,10 @@ export default function SettingsScreen() {
   useEffect(() => { if (params.reports === '1') setShowReportsInbox(true); }, [params.reports]);
 
   const [name, setName] = useState(user?.name || '');
-  const [phone, setPhone] = useState(formatPhone(user?.phone));
+  const [phone, setPhone] = useState(user?.phone || '');
   // El perfil puede llegar después de abrir la pantalla: rellenamos nombre, teléfono y foto cuando lleguen o cambien
   useEffect(() => { setName(user?.name || ''); }, [user?.name]);
-  useEffect(() => { setPhone(formatPhone(user?.phone)); }, [user?.phone]);
+  useEffect(() => { setPhone(user?.phone || ''); }, [user?.phone]);
   const [savingProfile, setSavingProfile] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState(user?.avatar_url || null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
@@ -249,18 +251,49 @@ export default function SettingsScreen() {
     }
   };
   
-  const phoneChanged = normalizePhone(phone) !== normalizePhone(user?.phone) || (!phone.trim() && !!user?.phone);
+  // --- Resúmenes de las deportistas (entrenador): notificación en la app y/o WhatsApp ---
+  const savedWa = user?.summary_whatsapp === undefined ? true : !!user?.summary_whatsapp;   // quien nunca eligió seguía con WhatsApp
+  const [chApp, setChApp] = useState(true);
+  const [savedApp, setSavedApp] = useState(true);
+  const [chWa, setChWa] = useState(savedWa);
+  const [chPhone, setChPhone] = useState(user?.phone || '');
+  const [savingChannels, setSavingChannels] = useState(false);
+  const [channelsSavedAt, setChannelsSavedAt] = useState(0);
+  useEffect(() => { setChWa(savedWa); setChPhone(user?.phone || ''); }, [savedWa, user?.phone]);
+  useEffect(() => {
+    if (isAthlete || !user?.id) return;
+    api.getPushConfig().then(cfg => { const v = cfg.prefs?.workout_completed !== false; setChApp(v); setSavedApp(v); }).catch(() => {});
+  }, [isAthlete, user?.id]);
+  const channelsDirty = chApp !== savedApp || chWa !== savedWa || (chWa && (chPhone || '') !== (user?.phone || ''));
+  const saveChannels = async () => {
+    if (!chApp && !chWa) { Alert.alert('Elige al menos una', 'Elige notificación en la app, WhatsApp o las dos.'); return; }
+    if (chWa && !isValidIntlPhone(chPhone)) { Alert.alert('Falta tu teléfono', 'Para WhatsApp, elige el prefijo del país y escribe tu teléfono.'); return; }
+    setSavingChannels(true);
+    try {
+      await api.updateProfile(chWa ? { phone: chPhone, summary_whatsapp: true } : { summary_whatsapp: false });
+      await api.savePushPrefs({ workout_completed: chApp, workout_skipped: chApp });
+      updateUser(chWa ? { phone: chPhone, summary_whatsapp: true } : { summary_whatsapp: false });
+      setSavedApp(chApp); setChannelsSavedAt(Date.now());
+      Alert.alert('¡Listo!', 'Guardado cómo quieres recibir los resúmenes.');
+    } catch (e: any) {
+      Alert.alert('Error', e?.message || 'No se pudo guardar.');
+    } finally {
+      setSavingChannels(false);
+    }
+  };
+
+  // (el teléfono del entrenador va en "Resúmenes de tus deportistas"; aquí solo el de la deportista)
+  const phoneChanged = isAthlete && (phone || '') !== (user?.phone || '');
   const handleSaveProfile = async () => {
     if (!name.trim()) { Alert.alert('Falta tu nombre', 'Escribe tu nombre para guardar el perfil.'); return; }
-    if (phone.trim() && !normalizePhone(phone)) {
-      Alert.alert('Teléfono no válido', 'Si no es de España, escríbelo con el prefijo del país (p. ej. +44…).');
+    if (phoneChanged && phone && !isValidIntlPhone(phone)) {
+      Alert.alert('Teléfono incompleto', 'Elige el prefijo del país y escribe el número.');
       return;
     }
     setSavingProfile(true);
     try {
-      await api.updateProfile({ name: name.trim(), phone: phone.trim() });
-      updateUser({ name: name.trim(), phone: normalizePhone(phone) });
-      setPhone(formatPhone(phone));
+      await api.updateProfile(phoneChanged ? { name: name.trim(), phone } : { name: name.trim() });
+      updateUser(phoneChanged ? { name: name.trim(), phone } : { name: name.trim() });
       Alert.alert('¡Listo!', 'Perfil actualizado.');
     } catch (e: any) {
       Alert.alert('Error', e?.message || 'No se pudo guardar el perfil.');
@@ -493,15 +526,10 @@ export default function SettingsScreen() {
               <Ionicons name="person-outline" size={20} color={colors.textSecondary} style={{ marginRight: 10 }} />
               <TextInput style={[styles.input, { color: colors.textPrimary }]} value={name} onChangeText={setName} placeholder="Tu nombre completo" placeholderTextColor={colors.textSecondary} />
             </View>
-            <View style={[styles.inputRow, { marginTop: 10 }]}>
-              <Ionicons name="logo-whatsapp" size={20} color={colors.textSecondary} style={{ marginRight: 10 }} />
-              <TextInput accessibilityLabel="Tu teléfono (WhatsApp)" style={[styles.input, { color: colors.textPrimary }]} value={phone} onChangeText={setPhone}
-                placeholder="Tu teléfono (WhatsApp)" placeholderTextColor={colors.textSecondary} keyboardType="phone-pad" autoComplete="tel" textContentType="telephoneNumber" />
-            </View>
-            {!isAthlete && !user?.phone && (
-              <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 8, lineHeight: 17 }}>
-                Añádelo para que tus deportistas te envíen el resumen de sus entrenamientos directamente a tu WhatsApp.
-              </Text>
+            {isAthlete && (
+              <View style={{ marginTop: 12 }}>
+                <PhoneInput value={phone} onChange={setPhone} colors={colors} label="Tu teléfono (WhatsApp)" compact />
+              </View>
             )}
             {(name.trim() !== user?.name || phoneChanged) && (
               <TouchableOpacity accessibilityRole="button" accessibilityLabel="Guardar perfil" style={[styles.saveProfileBtn, { backgroundColor: colors.primary }]} onPress={handleSaveProfile} disabled={savingProfile}>
@@ -533,7 +561,29 @@ export default function SettingsScreen() {
             </View>
           </View>
           
-          {(user?.role === 'athlete' || user?.role === 'trainer') && <PushSettings role={user.role} colors={colors} />}
+          {!isAthlete && (
+            <>
+              <Text style={[styles.sectionTitle, { marginTop: 25 }]}>RESÚMENES DE TUS DEPORTISTAS</Text>
+              <View style={[styles.card, { backgroundColor: colors.surface }]}>
+                <Text style={{ color: colors.textSecondary, fontSize: 13, marginBottom: 12, lineHeight: 18 }}>Cuando una deportista termina (o salta) una sesión, ¿cómo quieres enterarte? Puedes elegir las dos.</Text>
+                <SummaryChannelsPicker app={chApp} whatsapp={chWa} phone={chPhone} colors={colors}
+                  onChange={v => { setChApp(v.app); setChWa(v.whatsapp); setChPhone(v.phone); }} />
+                {chApp && (
+                  <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 10, lineHeight: 17 }}>
+                    Para que la notificación te llegue al móvil, activa también «Avisos en este dispositivo» aquí debajo.
+                  </Text>
+                )}
+                {channelsDirty && (
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel="Guardar resúmenes" onPress={saveChannels} disabled={savingChannels}
+                    style={[styles.saveProfileBtn, { backgroundColor: colors.primary }]}>
+                    {savingChannels ? <ActivityIndicator color="#FFF" size="small" /> : <Text style={styles.saveProfileBtnText}>Guardar</Text>}
+                  </TouchableOpacity>
+                )}
+              </View>
+            </>
+          )}
+
+          {(user?.role === 'athlete' || user?.role === 'trainer') && <PushSettings key={`push-${channelsSavedAt}`} role={user.role} colors={colors} />}
 
           <Text style={[styles.sectionTitle, { marginTop: 25 }]}>NOTIFICACIONES Y AUDIO</Text>
           <View style={[styles.cardList, { backgroundColor: colors.surface }]}>

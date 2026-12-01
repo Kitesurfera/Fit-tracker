@@ -777,7 +777,9 @@ export default function TrainingModeScreen() {
   // Pantalla "¿Enviar el resumen por WhatsApp?" (con el mensaje ya preparado)
   const [shareMessage, setShareMessage] = useState<string | null>(null);
   const [shareSent, setShareSent] = useState(false);
-  const [shareTrainer, setShareTrainer] = useState<{ name: string; phone: string } | null>(null);
+  const [shareTrainer, setShareTrainer] = useState<{ name: string; phone: string; whatsapp: boolean } | null>(null);
+  // Su entrenador eligió recibir los resúmenes solo con la notificación de la app (sin WhatsApp)
+  const appOnly = shareTrainer?.whatsapp === false;
   const trainerFirstName = (shareTrainer?.name || '').trim().split(' ')[0];
   const sendSummaryNow = () => {
     if (!shareMessage) return;
@@ -818,7 +820,7 @@ export default function TrainingModeScreen() {
         // (y el teléfono de su entrenador, para abrir su chat directamente)
         const [summaryRes, trainerRes] = await Promise.all([api.getSummary().catch(() => null), api.getMyTrainer().catch(() => null)]);
         const latestWellness: any = summaryRes?.latest_wellness || {};
-        setShareTrainer(trainerRes ? { name: trainerRes.name, phone: trainerRes.phone } : null);
+        setShareTrainer(trainerRes ? { name: trainerRes.name, phone: trainerRes.whatsapp ? trainerRes.phone : '', whatsapp: trainerRes.whatsapp !== false } : null);
         setShareSent(false);
         setShareMessage(buildWhatsAppMessage(data, latestWellness));
       } catch (e) { 
@@ -1861,6 +1863,22 @@ export default function TrainingModeScreen() {
     <Modal visible={shareMessage !== null} transparent animationType="fade" onRequestClose={closeShare}>
       <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.6)', justifyContent: 'center', alignItems: 'center', padding: 20 }}>
         <View style={{ width: '100%', maxWidth: 420, maxHeight: '90%', backgroundColor: colors.surface, borderRadius: 24, padding: 22 }}>
+          {appOnly ? (
+            <View style={{ alignItems: 'center' }}>
+              <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: colors.primary + '18', alignItems: 'center', justifyContent: 'center', marginBottom: 12 }}>
+                <Ionicons name="checkmark-done" size={34} color={colors.primary} />
+              </View>
+              <Text style={{ fontSize: 20, fontWeight: '900', color: colors.textPrimary, textAlign: 'center' }}>¡Buen trabajo! Sesión guardada</Text>
+              <Text style={{ fontSize: 14, color: colors.textSecondary, textAlign: 'center', marginTop: 6, lineHeight: 20 }}>
+                {trainerFirstName || 'Tu entrenador'} recibirá el resumen en la app: ejercicios, pesos, vídeos y tu esfuerzo.
+              </Text>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Volver al inicio" onPress={closeShare}
+                style={{ alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: colors.primary, borderRadius: 14, paddingVertical: 15, marginTop: 18 }}>
+                <Ionicons name="home" size={18} color="#FFF" />
+                <Text style={{ color: '#FFF', fontWeight: '900', fontSize: 16 }}>Volver al inicio</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (<>
           <View style={{ alignItems: 'center' }}>
             <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: '#25D36620', alignItems: 'center', justifyContent: 'center', marginBottom: 12 }}>
               <Ionicons name={shareSent ? 'checkmark' : 'logo-whatsapp'} size={34} color="#25D366" />
@@ -1887,6 +1905,7 @@ export default function TrainingModeScreen() {
           <TouchableOpacity accessibilityRole="button" accessibilityLabel={shareSent ? 'Hecho, volver' : 'Ahora no'} onPress={closeShare} style={{ alignItems: 'center', paddingVertical: 14, marginTop: 4 }}>
             <Text style={{ color: shareSent ? colors.primary : colors.textSecondary, fontWeight: '800', fontSize: 15 }}>{shareSent ? 'Hecho, volver' : 'Ahora no'}</Text>
           </TouchableOpacity>
+          </>)}
         </View>
       </View>
     </Modal>

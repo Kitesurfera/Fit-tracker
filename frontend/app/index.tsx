@@ -25,7 +25,8 @@ import { consumeGoogleRedirect } from '../src/utils/googleRedirect';
 import * as WebBrowser from 'expo-web-browser';
 import * as Google from 'expo-auth-session/providers/google';
 import * as AuthSession from 'expo-auth-session'; // <-- 1. AÑADIDO: Para generar la URI en Web
-import { normalizePhone } from '../src/utils/whatsapp';
+import { isValidIntlPhone } from '../src/utils/whatsapp';
+import SummaryChannelsPicker from '../src/components/SummaryChannelsPicker';
 
 // Cierra la sesión del navegador web de Expo si se queda pillada
 WebBrowser.maybeCompleteAuthSession();
@@ -47,6 +48,7 @@ export default function LoginScreen() {
   const isLoginValue = isLogin;
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [channels, setChannels] = useState({ app: false, whatsapp: false });
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -127,12 +129,16 @@ export default function LoginScreen() {
 
   const handleSubmit = async () => {
     setError('');
-    if (!email || !password || (!isLoginValue && (!name || !phone))) {
+    if (!email || !password || (!isLoginValue && !name)) {
       setError('Completa todos los campos');
       return;
     }
-    if (!isLoginValue && !normalizePhone(phone)) {
-      setError('El teléfono no es válido. Si no es de España, escríbelo con el prefijo (p. ej. +44…).');
+    if (!isLoginValue && !channels.app && !channels.whatsapp) {
+      setError('Elige cómo quieres recibir los resúmenes de tus deportistas (puedes elegir las dos).');
+      return;
+    }
+    if (!isLoginValue && channels.whatsapp && !isValidIntlPhone(phone)) {
+      setError('Para WhatsApp, elige el prefijo del país y escribe tu teléfono.');
       return;
     }
     setSubmitting(true);
@@ -140,7 +146,7 @@ export default function LoginScreen() {
       if (isLoginValue) {
         await login(email, password);
       } else {
-        await register(name, email, password, phone);
+        await register(name, email, password, { phone: channels.whatsapp ? phone : '', summary_app: channels.app, summary_whatsapp: channels.whatsapp });
       }
     } catch (e: any) {
       setError(e.message || 'Error inesperado');
@@ -185,25 +191,6 @@ export default function LoginScreen() {
               </View>
             )}
 
-            {!isLoginValue && (
-              <View style={styles.inputGroup}>
-                <Text style={[styles.label, { color: colors.textSecondary }]}>TELÉFONO (WHATSAPP)</Text>
-                <TextInput
-                  accessibilityLabel="Teléfono (WhatsApp)"
-                  style={[styles.input, { backgroundColor: colors.surfaceHighlight, color: colors.textPrimary, borderColor: colors.border }]}
-                  value={phone}
-                  onChangeText={setPhone}
-                  placeholder="600 00 00 00"
-                  placeholderTextColor="#888"
-                  keyboardType="phone-pad"
-                  autoComplete="tel"
-                  textContentType="telephoneNumber"
-                />
-                <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 6, lineHeight: 17 }}>
-                  Tus deportistas te enviarán el resumen de sus entrenamientos directamente a este WhatsApp.
-                </Text>
-              </View>
-            )}
 
             <View style={styles.inputGroup}>
               <Text style={[styles.label, { color: colors.textSecondary }]}>EMAIL</Text>
@@ -241,6 +228,15 @@ export default function LoginScreen() {
                 </TouchableOpacity>
               </View>
             </View>
+
+            {!isLoginValue && (
+              <View style={styles.inputGroup}>
+                <Text style={[styles.label, { color: colors.textSecondary }]}>¿CÓMO QUIERES RECIBIR LOS RESÚMENES DE TUS DEPORTISTAS?</Text>
+                <SummaryChannelsPicker app={channels.app} whatsapp={channels.whatsapp} phone={phone} colors={colors}
+                  onChange={v => { setChannels({ app: v.app, whatsapp: v.whatsapp }); setPhone(v.phone); }} />
+                <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 8 }}>Puedes elegir las dos y cambiarlo cuando quieras en Ajustes.</Text>
+              </View>
+            )}
 
             {error ? (
               <View style={[styles.errorContainer, { backgroundColor: colors.error + '15' }]}>

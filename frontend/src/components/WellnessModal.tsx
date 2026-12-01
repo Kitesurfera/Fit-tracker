@@ -37,13 +37,13 @@ export default function WellnessModal({ isVisible, onClose, athleteId }: { isVis
   // El mensaje y su teléfono se preparan antes: en la web, WhatsApp solo se abre justo al tocar el botón.
   const [alertMessage, setAlertMessage] = useState<string | null>(null);
   const [alertSent, setAlertSent] = useState(false);
-  const [trainer, setTrainer] = useState<{ name: string; phone: string } | null>(null);
+  const [trainer, setTrainer] = useState<{ name: string; phone: string; whatsapp: boolean } | null>(null);
   const isOwnForm = user?.role === 'athlete' && (!athleteId || athleteId === user?.id);
   const trainerFirst = (trainer?.name || '').trim().split(' ')[0];
   useEffect(() => {
     if (!isVisible) return;
     setAlertMessage(null); setAlertSent(false);
-    if (isOwnForm) api.getMyTrainer().then(t => setTrainer({ name: t.name, phone: t.phone })).catch(() => setTrainer(null));
+    if (isOwnForm) api.getMyTrainer().then(t => setTrainer({ name: t.name, phone: t.whatsapp ? t.phone : '', whatsapp: t.whatsapp !== false })).catch(() => setTrainer(null));
   }, [isVisible, isOwnForm]);
 
   // Resetear el formulario cada vez que se abre el modal
@@ -100,7 +100,7 @@ const handleSave = async () => {
                         alertsText;
 
         // En vez de abrir WhatsApp solo (el móvil lo bloquea tras esperar al servidor), mostramos el botón
-        if (isOwnForm) { setAlertMessage(message); return; }
+        if (isOwnForm && trainer?.whatsapp !== false) { setAlertMessage(message); return; }
       }
 
       onClose();

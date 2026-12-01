@@ -152,27 +152,37 @@ class WellnessCreate(BaseModel):
     discomforts: Optional[Dict[str, str]] = {} 
     sleep_hours: Optional[str] = ""
 
-def normalize_phone(raw: Optional[str]) -> str:
-    """'600 11 22 33' -> '34600112233'; '+44 7700 900123' -> '447700900123'; '' -> ''.
-    Los números españoles de 9 cifras sin prefijo reciben el 34. Error si no parece un teléfono."""
+def normalize_phone(raw: Optional[str], require_prefix: bool = True) -> str:
+    """'+34 600 11 22 33' -> '+34600112233'; '0044 7700 900123' -> '+447700900123'; '' -> ''.
+    No se inventa ningún prefijo: hay que elegirlo. Solo los teléfonos de deportistas que vengan de versiones
+    antiguas de la app (sin prefijo) se aceptan tal cual (require_prefix=False)."""
     raw = (raw or '').strip()
     if not raw:
         return ''
     digits = re.sub(r'\D', '', raw)
-    if raw.startswith('00'):
+    if raw.startswith('+'):
+        pass
+    elif raw.startswith('00'):
         digits = digits[2:]
-    elif not raw.startswith('+') and len(digits) == 9 and digits[0] in '6789':
-        digits = '34' + digits
+    elif require_prefix:
+        raise HTTPException(status_code=400, detail="Elige el prefijo del país del teléfono (por ejemplo +34 para España).")
+    else:
+        if not 6 <= len(digits) <= 15:
+            raise HTTPException(status_code=400, detail="El teléfono no es válido.")
+        return digits
     if not 8 <= len(digits) <= 15:
-        raise HTTPException(status_code=400, detail="El teléfono no es válido. Escríbelo con el prefijo del país si no es de España (p. ej. +44…).")
-    return digits
+        raise HTTPException(status_code=400, detail="El teléfono no es válido: revisa el prefijo y el número.")
+    return '+' + digits
 
 class UserRegister(BaseModel):
     email: str
     password: str
     name: str
     role: str = "trainer"
-    phone: Optional[str] = None   # WhatsApp del entrenador (sus deportistas le escriben directamente)
+    phone: Optional[str] = None   # WhatsApp del entrenador (opcional)
+    # Cómo quiere recibir el resumen cuando una deportista termina una sesión (puede elegir los dos)
+    summary_app: Optional[bool] = None        # notificación en la app
+    summary_whatsapp: Optional[bool] = None   # la deportista le abre su chat de WhatsApp
 
 class UserLogin(BaseModel):
     email: str
@@ -212,6 +222,7 @@ class AthleteUpdate(BaseModel):
 class ProfileUpdate(BaseModel):
     name: Optional[str] = None
     phone: Optional[str] = None
+    summary_whatsapp: Optional[bool] = None
     tutorial_version: Optional[int] = None   # última versión del tutorial de bienvenida que ha visto u omitido
     sport: Optional[str] = None
     position: Optional[str] = None
@@ -1576,8 +1587,15 @@ async def register(data: UserRegister):
     existing = await db.users.find_one({"email": data.email})
     if existing: raise HTTPException(status_code=400, detail="Email ya registrado")
     user_id = str(uuid.uuid4())
+    phone = normalize_phone(data.phone)
+    if data.summary_whatsapp and not phone:
+        raise HTTPException(status_code=400, detail="Para recibir los resúmenes por WhatsApp, añade tu teléfono.")
     user = {"id": user_id, "email": data.email, "password": hash_password(data.password), "name": data.name, "role": "trainer",
-            "phone": normalize_phone(data.phone), "created_at": datetime.now(timezone.utc).isoformat()}
+            "phone": phone, "created_at": datetime.now(timezone.utc).isoformat()}
+    if data.summary_whatsapp is not None:
+        user["summary_whatsapp"] = bool(data.summary_whatsapp)
+    if data.summary_app is not None:
+        user["push_prefs"] = {"workout_completed": bool(data.summary_app), "workout_skipped": bool(data.summary_app)}
     await db.users.insert_one(user)
     return {"token": create_token(user_id, "trainer"), "user": {k: v for k, v in user.items() if k not in ('password', '_id')}}
 
@@ -1631,6 +1649,10 @@ async def update_profile(data: ProfileUpdate, background_tasks: BackgroundTasks,
     update_data = {k: v for k, v in data.dict().items() if v is not None}
     if 'phone' in update_data:
         update_data['phone'] = normalize_phone(update_data['phone'])
+        if not update_data['phone'] and user.get('summary_whatsapp'):
+            update_data['summary_whatsapp'] = False   # sin teléfono no se puede usar WhatsApp
+    if update_data.get('summary_whatsapp') and not update_data.get('phone', user.get('phone')):
+        raise HTTPException(status_code=400, detail="Para recibir los resúmenes por WhatsApp, añade tu teléfono.")
     await db.users.update_one({"id": user['id']}, {"$set": update_data})
     if user['role'] == 'athlete' and user.get('trainer_id') and update_data.get('is_injured') is True and not user.get('is_injured'):
         notes = (update_data.get('injury_notes') or user.get('injury_notes') or '').strip()
@@ -1641,10 +1663,12 @@ async def update_profile(data: ProfileUpdate, background_tasks: BackgroundTasks,
 @api_router.get("/my-trainer")
 async def my_trainer(user=Depends(get_current_user)):
     trainer_id = user['id'] if user['role'] == 'trainer' else user.get('trainer_id')
-    trainer = await db.users.find_one({"id": trainer_id, "role": "trainer"}, {"_id": 0, "id": 1, "name": 1, "phone": 1}) if trainer_id else None
+    trainer = await db.users.find_one({"id": trainer_id, "role": "trainer"}, {"_id": 0, "id": 1, "name": 1, "phone": 1, "summary_whatsapp": 1}) if trainer_id else None
     if not trainer:
         raise HTTPException(status_code=404, detail="No tienes entrenador asignado")
-    return {"id": trainer["id"], "name": trainer.get("name", ""), "phone": trainer.get("phone", "")}
+    whatsapp = trainer.get("summary_whatsapp")
+    return {"id": trainer["id"], "name": trainer.get("name", ""), "phone": trainer.get("phone", ""),
+            "whatsapp": True if whatsapp is None else bool(whatsapp)}
 
 # --- GESTIÓN DE ATLETAS ---
 @api_router.get("/athletes")
@@ -1662,7 +1686,7 @@ async def create_athlete(data: AthleteCreate, user=Depends(get_current_user)):
     if await db.users.find_one({"email": data.email}): raise HTTPException(status_code=400, detail="Email ya registrado")
     validate_password(data.password)
     athlete_id = str(uuid.uuid4())
-    await db.users.insert_one({"id": athlete_id, "email": data.email, "password": hash_password(data.password), "name": data.name, "gender": data.gender, "role": "athlete", "sport": data.sport, "phone": normalize_phone(data.phone), "trainer_id": user['id'], "created_at": datetime.now(timezone.utc).isoformat()})
+    await db.users.insert_one({"id": athlete_id, "email": data.email, "password": hash_password(data.password), "name": data.name, "gender": data.gender, "role": "athlete", "sport": data.sport, "phone": normalize_phone(data.phone, require_prefix=False), "trainer_id": user['id'], "created_at": datetime.now(timezone.utc).isoformat()})
     return {"status": "success", "id": athlete_id}
 
 @api_router.put("/athletes/{athlete_id}")
@@ -1672,7 +1696,7 @@ async def update_athlete(athlete_id: str, data: AthleteUpdate, user=Depends(get_
         raise HTTPException(status_code=400, detail="Email ya registrado")
     update_data = {k: v for k, v in data.dict().items() if v is not None}
     if 'phone' in update_data:
-        update_data['phone'] = normalize_phone(update_data['phone'])
+        update_data['phone'] = normalize_phone(update_data['phone'], require_prefix=False)
     # Contraseña vacía = no cambiarla (el formulario de edición la envía vacía)
     update_data.pop("password", None)
     if data.password:
@@ -1835,7 +1859,7 @@ async def notify_workout_update(background_tasks: BackgroundTasks, user: dict, e
         if '[NO COMPLETADA]' in obs:
             motivo = obs.replace('[NO COMPLETADA] Motivo:', '').replace('[NO COMPLETADA]', '').strip()
             await push_event(background_tasks, user['trainer_id'], "workout_skipped", f"⏭️ {name} no ha hecho «{title}»",
-                             f"Motivo: {motivo}" if motivo else "No ha indicado el motivo.", athlete_url(user), f"workout-{wid}")
+                             f"Motivo: {motivo}" if motivo else "No ha indicado el motivo.", f"/workout-summary?id={wid}", f"workout-{wid}")
             return
         cd = update.get('completion_data') if isinstance(update.get('completion_data'), dict) else {}
         details = []
@@ -1848,7 +1872,7 @@ async def notify_workout_update(background_tasks: BackgroundTasks, user: dict, e
         if obs.strip():
             details.append(f"«{obs.strip()[:120]}»")
         await push_event(background_tasks, user['trainer_id'], "workout_completed", f"✅ {name} ha terminado «{title}»",
-                         " · ".join(details) or "Pulsa para ver cómo le ha ido.", athlete_url(user), f"workout-{wid}")
+                         " · ".join(details) or "Pulsa para ver el resumen.", f"/workout-summary?id={wid}", f"workout-{wid}")
         return
 
     if user['role'] != 'trainer':
@@ -1874,6 +1898,12 @@ async def notify_workout_update(background_tasks: BackgroundTasks, user: dict, e
     elif any(k in update and (update[k] or '') != (existing.get(k) or '') for k in ('exercises', 'title', 'notes')):
         await push_event(background_tasks, athlete_id, "workout_changed", f"✏️ Cambios en tu sesión: {title}",
                          f"Tu entrenador la ha actualizado. Es {fecha_amable(new_date)}.", "/home", f"workout-{wid}")
+
+@api_router.get("/workouts/{workout_id}")
+async def get_workout(workout_id: str, user=Depends(get_current_user)):
+    workout = await ensure_workout_access(user, workout_id)
+    athlete = await db.users.find_one({"id": workout.get('athlete_id')}, {"_id": 0, "name": 1, "gender": 1})
+    return {**workout, "athlete_name": (athlete or {}).get('name', ''), "athlete_gender": (athlete or {}).get('gender', '')}
 
 @api_router.put("/workouts/{workout_id}")
 async def update_workout(workout_id: str, data: WorkoutUpdate, background_tasks: BackgroundTasks, user=Depends(get_current_user)):

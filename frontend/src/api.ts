@@ -116,9 +116,16 @@ export const api = {
   },
 
   // Nombre y teléfono (WhatsApp) del entrenador de esta deportista (cada una ve el suyo)
-  getMyTrainer: async (): Promise<{ id: string; name: string; phone: string }> => {
+  getMyTrainer: async (): Promise<{ id: string; name: string; phone: string; whatsapp: boolean }> => {
     const headers = await getAuthHeaders();
     const res = await authFetch(`${BACKEND_URL}/api/my-trainer`, { headers });
+    return res.json();
+  },
+
+  // Una sesión concreta (con el nombre de la deportista), para el resumen que abre la notificación
+  getWorkout: async (id: string) => {
+    const headers = await getAuthHeaders();
+    const res = await authFetch(`${BACKEND_URL}/api/workouts/${id}`, { headers });
     return res.json();
   },
 
