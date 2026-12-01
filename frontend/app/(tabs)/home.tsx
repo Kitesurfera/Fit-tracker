@@ -15,7 +15,7 @@ import WellnessModal from '../../src/components/WellnessModal';
 import { syncManager } from '../../src/offline';
 import { useTrainer } from '../../src/context/TrainerContext';
 import { localDateStr, friendlyDate } from '../../src/utils/dates';
-import { openWhatsApp } from '../../src/utils/whatsapp';
+import { openWhatsApp, normalizePhone } from '../../src/utils/whatsapp';
 
 const DAILY_TIPS = [
   "El descanso es tan importante como tu serie más pesada.",
@@ -63,7 +63,24 @@ const getValidAvatarUrl = (url: any) => {
 type ReadinessStatus = 'RED' | 'YELLOW' | 'GREEN' | 'GRAY';
 
 export default function HomeScreen() {
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading: authLoading, updateUser } = useAuth();
+  // Contacto del entrenador de la deportista (para abrir su chat de WhatsApp directamente)
+  const [trainerContact, setTrainerContact] = useState<{ name: string; phone: string } | null>(null);
+  // Entrenador sin teléfono: aviso para añadirlo aquí mismo
+  const [coachPhone, setCoachPhone] = useState('');
+  const [savingCoachPhone, setSavingCoachPhone] = useState(false);
+  const saveCoachPhone = async () => {
+    if (!normalizePhone(coachPhone)) { Alert.alert('Teléfono no válido', 'Si no es de España, escríbelo con el prefijo del país (p. ej. +44…).'); return; }
+    setSavingCoachPhone(true);
+    try {
+      await api.updateProfile({ phone: coachPhone.trim() });
+      updateUser({ phone: normalizePhone(coachPhone) });
+    } catch (e: any) {
+      Alert.alert('Error', e?.message || 'No se pudo guardar el teléfono.');
+    } finally {
+      setSavingCoachPhone(false);
+    }
+  };
   const { colors } = useTheme();
   const router = useRouter();
   const { setSelectedAthlete } = useTrainer();
@@ -272,6 +289,7 @@ export default function HomeScreen() {
         setWorkouts(sortedWorkouts);
         setSummary(sData);
         setWellnessHistory(Array.isArray(wellnessData) ? wellnessData : []);
+        api.getMyTrainer().then(t => setTrainerContact({ name: t.name, phone: t.phone })).catch(() => {});
         
         let foundMicro = null;
         const todayWorkout = sortedWorkouts.find((w: any) => w.date === todayStr);
@@ -496,7 +514,7 @@ export default function HomeScreen() {
                     trainingDetails +
                     sessionDiscomfortsText;
 
-    openWhatsApp(message);   // directamente desde el toque (en la web, si se espera antes, el móvil lo bloquea)
+    openWhatsApp(message, trainerContact?.phone);   // directamente desde el toque (en la web, si se espera antes, el móvil lo bloquea)
   };
 
   const todayOverview = useMemo(() => {
@@ -837,6 +855,25 @@ export default function HomeScreen() {
                 <Ionicons name="person-add" size={20} color="#FFF" />
               </TouchableOpacity>
             </View>
+            {!user?.phone && (
+              <View accessibilityLabel="Añade tu teléfono" style={{ backgroundColor: '#25D36614', borderColor: '#25D36655', borderWidth: 1, borderRadius: 16, padding: 14, marginTop: 14, gap: 10 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <Ionicons name="logo-whatsapp" size={22} color="#128C7E" />
+                  <Text style={{ flex: 1, color: colors.textPrimary, fontSize: 13, lineHeight: 18 }}>
+                    <Text style={{ fontWeight: '900' }}>Añade tu teléfono</Text> para que tus deportistas te envíen el resumen de sus entrenamientos directamente a tu WhatsApp.
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput accessibilityLabel="Tu teléfono (WhatsApp)" value={coachPhone} onChangeText={setCoachPhone} placeholder="600 00 00 00" placeholderTextColor={colors.textSecondary}
+                    keyboardType="phone-pad" autoComplete="tel" textContentType="telephoneNumber"
+                    style={{ flex: 1, minWidth: 0, backgroundColor: colors.surface, color: colors.textPrimary, borderColor: colors.border, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 }} />
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel="Guardar teléfono" onPress={saveCoachPhone} disabled={savingCoachPhone || !coachPhone.trim()}
+                    style={{ backgroundColor: '#25D366', borderRadius: 12, paddingHorizontal: 16, justifyContent: 'center', opacity: coachPhone.trim() ? 1 : 0.5 }}>
+                    {savingCoachPhone ? <ActivityIndicator color="#FFF" size="small" /> : <Text style={{ color: '#FFF', fontWeight: '900' }}>Guardar</Text>}
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
           </View>
         }
         renderItem={({ item }) => {
@@ -909,7 +946,7 @@ export default function HomeScreen() {
                   {renderTodayStatus(item.todayWorkouts)}
                 </View>
                 {!!item.phone && (
-                  <TouchableOpacity onPress={() => Linking.openURL(`https://wa.me/${item.phone.replace(/\D/g, '')}`)} style={styles.iconHitbox} accessibilityLabel={`WhatsApp a ${item.name}`}>
+                  <TouchableOpacity onPress={() => openWhatsApp('', item.phone)} style={styles.iconHitbox} accessibilityLabel={`WhatsApp a ${item.name}`}>
                     <Ionicons name="logo-whatsapp" size={20} color="#25D366" />
                   </TouchableOpacity>
                 )}

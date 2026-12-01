@@ -115,6 +115,13 @@ export const api = {
     return res.json();
   },
 
+  // Nombre y teléfono (WhatsApp) del entrenador de esta deportista (cada una ve el suyo)
+  getMyTrainer: async (): Promise<{ id: string; name: string; phone: string }> => {
+    const headers = await getAuthHeaders();
+    const res = await authFetch(`${BACKEND_URL}/api/my-trainer`, { headers });
+    return res.json();
+  },
+
   // --- INFORMES DE PROBLEMAS ---
   sendProblemReport: async (data: { category: string; area: string; description: string; screenshot?: string | null; diagnostics?: any }) => {
     const headers = await getAuthHeaders();

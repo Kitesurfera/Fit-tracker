@@ -20,6 +20,7 @@ import { syncManager } from '../../src/offline';
 import { localDateStr } from '../../src/utils/dates';
 import { goBack } from '../../src/utils/navigation';
 import { unlockWebAudio, playWebBeep, playCountdownDemo, setSoundInSilentMode, SILENT_MODE_KEY } from '../../src/utils/webAudio';
+import { normalizePhone, formatPhone } from '../../src/utils/whatsapp';
 
 const SPORT_ICON_MAP: Record<string, {icon: any, lib: string}> = {
   'kite': { icon: 'kitesurfing', lib: 'MaterialCommunity' },
@@ -54,6 +55,10 @@ export default function SettingsScreen() {
   useEffect(() => { if (params.reports === '1') setShowReportsInbox(true); }, [params.reports]);
 
   const [name, setName] = useState(user?.name || '');
+  const [phone, setPhone] = useState(formatPhone(user?.phone));
+  // El perfil puede llegar después de abrir la pantalla: rellenamos nombre, teléfono y foto cuando lleguen o cambien
+  useEffect(() => { setName(user?.name || ''); }, [user?.name]);
+  useEffect(() => { setPhone(formatPhone(user?.phone)); }, [user?.phone]);
   const [savingProfile, setSavingProfile] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState(user?.avatar_url || null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
@@ -65,6 +70,8 @@ export default function SettingsScreen() {
   const [selectedTheme, setSelectedTheme] = useState<string>(themeMode || 'system');
   
   const [emailEnabled, setEmailEnabled] = useState(user?.email_notifications !== false);
+  useEffect(() => { setAvatarUrl(user?.avatar_url || null); }, [user?.avatar_url]);
+  useEffect(() => { setEmailEnabled(user?.email_notifications !== false); }, [user?.email_notifications]);
   const [loadingEmail, setLoadingEmail] = useState(false);
 
   const [measurements, setMeasurements] = useState({
@@ -242,13 +249,21 @@ export default function SettingsScreen() {
     }
   };
   
+  const phoneChanged = normalizePhone(phone) !== normalizePhone(user?.phone) || (!phone.trim() && !!user?.phone);
   const handleSaveProfile = async () => {
-    if (!name.trim()) return;
+    if (!name.trim()) { Alert.alert('Falta tu nombre', 'Escribe tu nombre para guardar el perfil.'); return; }
+    if (phone.trim() && !normalizePhone(phone)) {
+      Alert.alert('Teléfono no válido', 'Si no es de España, escríbelo con el prefijo del país (p. ej. +44…).');
+      return;
+    }
     setSavingProfile(true);
     try {
-      if (api.updateProfile) await api.updateProfile({ name });
-      if (Platform.OS === 'web') window.alert("Perfil actualizado.");
-      else Alert.alert("¡Éxito!", "Perfil actualizado.");
+      await api.updateProfile({ name: name.trim(), phone: phone.trim() });
+      updateUser({ name: name.trim(), phone: normalizePhone(phone) });
+      setPhone(formatPhone(phone));
+      Alert.alert('¡Listo!', 'Perfil actualizado.');
+    } catch (e: any) {
+      Alert.alert('Error', e?.message || 'No se pudo guardar el perfil.');
     } finally {
       setSavingProfile(false);
     }
@@ -478,9 +493,19 @@ export default function SettingsScreen() {
               <Ionicons name="person-outline" size={20} color={colors.textSecondary} style={{ marginRight: 10 }} />
               <TextInput style={[styles.input, { color: colors.textPrimary }]} value={name} onChangeText={setName} placeholder="Tu nombre completo" placeholderTextColor={colors.textSecondary} />
             </View>
-            {name.trim() !== user?.name && (
-              <TouchableOpacity style={[styles.saveProfileBtn, { backgroundColor: colors.primary }]} onPress={handleSaveProfile} disabled={savingProfile}>
-                {savingProfile ? <ActivityIndicator color="#FFF" size="small" /> : <Text style={styles.saveProfileBtnText}>Guardar Nombre</Text>}
+            <View style={[styles.inputRow, { marginTop: 10 }]}>
+              <Ionicons name="logo-whatsapp" size={20} color={colors.textSecondary} style={{ marginRight: 10 }} />
+              <TextInput accessibilityLabel="Tu teléfono (WhatsApp)" style={[styles.input, { color: colors.textPrimary }]} value={phone} onChangeText={setPhone}
+                placeholder="Tu teléfono (WhatsApp)" placeholderTextColor={colors.textSecondary} keyboardType="phone-pad" autoComplete="tel" textContentType="telephoneNumber" />
+            </View>
+            {!isAthlete && !user?.phone && (
+              <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 8, lineHeight: 17 }}>
+                Añádelo para que tus deportistas te envíen el resumen de sus entrenamientos directamente a tu WhatsApp.
+              </Text>
+            )}
+            {(name.trim() !== user?.name || phoneChanged) && (
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Guardar perfil" style={[styles.saveProfileBtn, { backgroundColor: colors.primary }]} onPress={handleSaveProfile} disabled={savingProfile}>
+                {savingProfile ? <ActivityIndicator color="#FFF" size="small" /> : <Text style={styles.saveProfileBtnText}>Guardar</Text>}
               </TouchableOpacity>
             )}
           </View>

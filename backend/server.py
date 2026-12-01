@@ -152,11 +152,27 @@ class WellnessCreate(BaseModel):
     discomforts: Optional[Dict[str, str]] = {} 
     sleep_hours: Optional[str] = ""
 
+def normalize_phone(raw: Optional[str]) -> str:
+    """'600 11 22 33' -> '34600112233'; '+44 7700 900123' -> '447700900123'; '' -> ''.
+    Los números españoles de 9 cifras sin prefijo reciben el 34. Error si no parece un teléfono."""
+    raw = (raw or '').strip()
+    if not raw:
+        return ''
+    digits = re.sub(r'\D', '', raw)
+    if raw.startswith('00'):
+        digits = digits[2:]
+    elif not raw.startswith('+') and len(digits) == 9 and digits[0] in '6789':
+        digits = '34' + digits
+    if not 8 <= len(digits) <= 15:
+        raise HTTPException(status_code=400, detail="El teléfono no es válido. Escríbelo con el prefijo del país si no es de España (p. ej. +44…).")
+    return digits
+
 class UserRegister(BaseModel):
     email: str
     password: str
     name: str
     role: str = "trainer"
+    phone: Optional[str] = None   # WhatsApp del entrenador (sus deportistas le escriben directamente)
 
 class UserLogin(BaseModel):
     email: str
@@ -195,6 +211,7 @@ class AthleteUpdate(BaseModel):
 
 class ProfileUpdate(BaseModel):
     name: Optional[str] = None
+    phone: Optional[str] = None
     tutorial_version: Optional[int] = None   # última versión del tutorial de bienvenida que ha visto u omitido
     sport: Optional[str] = None
     position: Optional[str] = None
@@ -1559,7 +1576,8 @@ async def register(data: UserRegister):
     existing = await db.users.find_one({"email": data.email})
     if existing: raise HTTPException(status_code=400, detail="Email ya registrado")
     user_id = str(uuid.uuid4())
-    user = {"id": user_id, "email": data.email, "password": hash_password(data.password), "name": data.name, "role": "trainer", "created_at": datetime.now(timezone.utc).isoformat()}
+    user = {"id": user_id, "email": data.email, "password": hash_password(data.password), "name": data.name, "role": "trainer",
+            "phone": normalize_phone(data.phone), "created_at": datetime.now(timezone.utc).isoformat()}
     await db.users.insert_one(user)
     return {"token": create_token(user_id, "trainer"), "user": {k: v for k, v in user.items() if k not in ('password', '_id')}}
 
@@ -1611,12 +1629,22 @@ async def get_me(user=Depends(get_current_user)):
 @api_router.put("/profile")
 async def update_profile(data: ProfileUpdate, background_tasks: BackgroundTasks, user=Depends(get_current_user)):
     update_data = {k: v for k, v in data.dict().items() if v is not None}
+    if 'phone' in update_data:
+        update_data['phone'] = normalize_phone(update_data['phone'])
     await db.users.update_one({"id": user['id']}, {"$set": update_data})
     if user['role'] == 'athlete' and user.get('trainer_id') and update_data.get('is_injured') is True and not user.get('is_injured'):
         notes = (update_data.get('injury_notes') or user.get('injury_notes') or '').strip()
         await push_event(background_tasks, user['trainer_id'], "wellness_alert", f"🩹 {user.get('name', 'Tu deportista')} ha marcado una lesión",
                          notes[:200] or "Revisa su perfil y ajusta las próximas sesiones.", athlete_url(user), f"injury-{user['id']}")
     return {"status": "success"}
+
+@api_router.get("/my-trainer")
+async def my_trainer(user=Depends(get_current_user)):
+    trainer_id = user['id'] if user['role'] == 'trainer' else user.get('trainer_id')
+    trainer = await db.users.find_one({"id": trainer_id, "role": "trainer"}, {"_id": 0, "id": 1, "name": 1, "phone": 1}) if trainer_id else None
+    if not trainer:
+        raise HTTPException(status_code=404, detail="No tienes entrenador asignado")
+    return {"id": trainer["id"], "name": trainer.get("name", ""), "phone": trainer.get("phone", "")}
 
 # --- GESTIÓN DE ATLETAS ---
 @api_router.get("/athletes")
@@ -1634,7 +1662,7 @@ async def create_athlete(data: AthleteCreate, user=Depends(get_current_user)):
     if await db.users.find_one({"email": data.email}): raise HTTPException(status_code=400, detail="Email ya registrado")
     validate_password(data.password)
     athlete_id = str(uuid.uuid4())
-    await db.users.insert_one({"id": athlete_id, "email": data.email, "password": hash_password(data.password), "name": data.name, "gender": data.gender, "role": "athlete", "sport": data.sport, "phone": data.phone, "trainer_id": user['id'], "created_at": datetime.now(timezone.utc).isoformat()})
+    await db.users.insert_one({"id": athlete_id, "email": data.email, "password": hash_password(data.password), "name": data.name, "gender": data.gender, "role": "athlete", "sport": data.sport, "phone": normalize_phone(data.phone), "trainer_id": user['id'], "created_at": datetime.now(timezone.utc).isoformat()})
     return {"status": "success", "id": athlete_id}
 
 @api_router.put("/athletes/{athlete_id}")
@@ -1643,6 +1671,8 @@ async def update_athlete(athlete_id: str, data: AthleteUpdate, user=Depends(get_
     if data.email and data.email != athlete.get('email') and await db.users.find_one({"email": data.email}):
         raise HTTPException(status_code=400, detail="Email ya registrado")
     update_data = {k: v for k, v in data.dict().items() if v is not None}
+    if 'phone' in update_data:
+        update_data['phone'] = normalize_phone(update_data['phone'])
     # Contraseña vacía = no cambiarla (el formulario de edición la envía vacía)
     update_data.pop("password", None)
     if data.password:

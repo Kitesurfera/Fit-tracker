@@ -184,7 +184,7 @@ def test_trainer_manages_own_athlete(client, world):
     assert athlete["id"] == b and "password" not in athlete
     assert len(client.get("/api/workouts", headers=h).json()) == 1
     assert client.put(f"/api/workouts/{world['workout_b']}", headers=h, json={"title": "Nueva"}).status_code == 200
-    assert client.put(f"/api/athletes/{b}", headers=h, json={"phone": "600"}).status_code == 200
+    assert client.put(f"/api/athletes/{b}", headers=h, json={"phone": "600112233"}).status_code == 200
     assert client.get(f"/api/periodization/tree/{b}", headers=h).json()["macros"][0]["id"] == world["macro_b"]
     assert client.delete(f"/api/athletes/{b}", headers=h).status_code == 200
     assert client.get("/api/workouts", headers=h).json() == []

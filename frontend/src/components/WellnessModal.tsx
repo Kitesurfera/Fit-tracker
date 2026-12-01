@@ -7,6 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../hooks/useTheme';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
+import { openWhatsApp } from '../utils/whatsapp';
 
 const BODY_PARTS = [
   'Cuello', 'Hombros', 'Espalda Alta', 'Lumbar', 
@@ -31,6 +32,19 @@ export default function WellnessModal({ isVisible, onClose, athleteId }: { isVis
   });
 
   const isFemale = ['female', 'mujer', 'femenino'].includes(user?.gender?.toLowerCase() || '');
+
+  // Si hay valores preocupantes, tras guardar se ofrece avisar al entrenador por WhatsApp (abriendo su chat).
+  // El mensaje y su teléfono se preparan antes: en la web, WhatsApp solo se abre justo al tocar el botón.
+  const [alertMessage, setAlertMessage] = useState<string | null>(null);
+  const [alertSent, setAlertSent] = useState(false);
+  const [trainer, setTrainer] = useState<{ name: string; phone: string } | null>(null);
+  const isOwnForm = user?.role === 'athlete' && (!athleteId || athleteId === user?.id);
+  const trainerFirst = (trainer?.name || '').trim().split(' ')[0];
+  useEffect(() => {
+    if (!isVisible) return;
+    setAlertMessage(null); setAlertSent(false);
+    if (isOwnForm) api.getMyTrainer().then(t => setTrainer({ name: t.name, phone: t.phone })).catch(() => setTrainer(null));
+  }, [isVisible, isOwnForm]);
 
   // Resetear el formulario cada vez que se abre el modal
   useEffect(() => {
@@ -85,16 +99,8 @@ const handleSave = async () => {
                         `Se ha registrado un estado que requiere atención:\n` +
                         alertsText;
 
-        // Abrimos WhatsApp de forma automática
-        const whatsappUrl = `whatsapp://send?text=${encodeURIComponent(message)}`;
-        
-        if (Platform.OS === 'web') {
-          window.open(whatsappUrl, '_blank');
-        } else {
-          Linking.openURL(whatsappUrl).catch(() => {
-            Alert.alert("Aviso", "No se pudo abrir WhatsApp automáticamente.");
-          });
-        }
+        // En vez de abrir WhatsApp solo (el móvil lo bloquea tras esperar al servidor), mostramos el botón
+        if (isOwnForm) { setAlertMessage(message); return; }
       }
 
       onClose();
@@ -231,6 +237,33 @@ const handleSave = async () => {
             </TouchableOpacity>
           </View>
 
+          {alertMessage !== null ? (
+            <View style={{ alignItems: 'stretch', paddingBottom: 20 }}>
+              <View style={{ alignItems: 'center' }}>
+                <View style={{ width: 60, height: 60, borderRadius: 30, backgroundColor: '#F59E0B20', alignItems: 'center', justifyContent: 'center', marginBottom: 10 }}>
+                  <Ionicons name={alertSent ? 'checkmark' : 'warning'} size={30} color="#F59E0B" />
+                </View>
+                <Text style={{ fontSize: 18, fontWeight: '900', color: colors.textPrimary, textAlign: 'center' }}>{alertSent ? 'Abriendo WhatsApp…' : 'Bienestar guardado'}</Text>
+                <Text style={{ fontSize: 14, color: colors.textSecondary, textAlign: 'center', marginTop: 6, lineHeight: 20 }}>
+                  {alertSent
+                    ? (trainer?.phone ? `Pulsa enviar en el chat con ${trainerFirst}.` : 'Elige a tu entrenador en WhatsApp y pulsa enviar.')
+                    : `Has marcado valores altos o alguna molestia. ${trainerFirst || 'Tu entrenador'} ya tiene un aviso en la app; ¿quieres escribirle también por WhatsApp?`}
+                </Text>
+              </View>
+              <ScrollView style={{ maxHeight: 160, marginTop: 12, backgroundColor: colors.surfaceHighlight, borderRadius: 12 }} contentContainerStyle={{ padding: 12 }}>
+                <Text style={{ fontSize: 12, lineHeight: 17, color: colors.textPrimary }}>{alertMessage.replace(/\*/g, '')}</Text>
+              </ScrollView>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Avisar por WhatsApp"
+                onPress={() => { openWhatsApp(alertMessage, trainer?.phone); setAlertSent(true); }}
+                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#25D366', borderRadius: 14, paddingVertical: 15, marginTop: 14 }}>
+                <Ionicons name="logo-whatsapp" size={20} color="#FFF" />
+                <Text style={{ color: '#FFF', fontWeight: '900', fontSize: 16 }}>{alertSent ? 'Abrir WhatsApp otra vez' : trainer?.phone && trainerFirst ? `Avisar a ${trainerFirst}` : 'Avisar por WhatsApp'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel={alertSent ? 'Hecho' : 'No, cerrar'} onPress={onClose} style={{ alignItems: 'center', paddingVertical: 14 }}>
+                <Text style={{ color: alertSent ? colors.primary : colors.textSecondary, fontWeight: '800', fontSize: 15 }}>{alertSent ? 'Hecho' : 'No, cerrar'}</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
           <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 40 }}>
             
             {/* --- TRACKER INTELIGENTE DE CICLO --- */}
@@ -358,6 +391,7 @@ const handleSave = async () => {
               {loading ? <ActivityIndicator color="#FFF" /> : <Text style={styles.saveBtnText}>GUARDAR ESTADO</Text>}
             </TouchableOpacity>
           </ScrollView>
+          )}
         </View>
       </View>
     </Modal>

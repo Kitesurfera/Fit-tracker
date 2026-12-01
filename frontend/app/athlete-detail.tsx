@@ -16,6 +16,7 @@ import CsvImportSheet from '../src/components/CsvImportSheet';
 import TechniqueVideoCard from '../src/components/TechniqueVideoCard';
 import TechniqueVideoPlayer from '../src/components/TechniqueVideoPlayer';
 import { strengthTarget, hiitTarget, hiitBlockSummary } from '../src/utils/exerciseFormat';
+import { openWhatsApp } from '../src/utils/whatsapp';
 
 const WEEKDAYS = ['DOM', 'LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB'];
 
@@ -412,7 +413,7 @@ export default function AthleteDetailScreen() {
       msg += `También he tenido en cuenta que estás en ${phaseInfo.name} para adaptar la carga. `;
     }
     
-    Linking.openURL(`https://wa.me/${athlete?.phone?.replace(/\D/g, '')}?text=${encodeURIComponent(msg)}`);
+    openWhatsApp(msg, athlete?.phone);   // su chat (con el prefijo del país si faltaba)
   };
 
   const baseAvatar = getValidAvatarUrl(athlete?.avatar_url) || getValidAvatarUrl(selectedAthlete?.avatar_url);

@@ -25,6 +25,7 @@ import { consumeGoogleRedirect } from '../src/utils/googleRedirect';
 import * as WebBrowser from 'expo-web-browser';
 import * as Google from 'expo-auth-session/providers/google';
 import * as AuthSession from 'expo-auth-session'; // <-- 1. AÑADIDO: Para generar la URI en Web
+import { normalizePhone } from '../src/utils/whatsapp';
 
 // Cierra la sesión del navegador web de Expo si se queda pillada
 WebBrowser.maybeCompleteAuthSession();
@@ -45,6 +46,7 @@ export default function LoginScreen() {
   const [isLogin, useState_isLogin] = useState(true);
   const isLoginValue = isLogin;
   const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -125,8 +127,12 @@ export default function LoginScreen() {
 
   const handleSubmit = async () => {
     setError('');
-    if (!email || !password || (!isLoginValue && !name)) {
+    if (!email || !password || (!isLoginValue && (!name || !phone))) {
       setError('Completa todos los campos');
+      return;
+    }
+    if (!isLoginValue && !normalizePhone(phone)) {
+      setError('El teléfono no es válido. Si no es de España, escríbelo con el prefijo (p. ej. +44…).');
       return;
     }
     setSubmitting(true);
@@ -134,7 +140,7 @@ export default function LoginScreen() {
       if (isLoginValue) {
         await login(email, password);
       } else {
-        await register(name, email, password);
+        await register(name, email, password, phone);
       }
     } catch (e: any) {
       setError(e.message || 'Error inesperado');
@@ -176,6 +182,26 @@ export default function LoginScreen() {
                   placeholderTextColor="#888"
                   autoCapitalize="words"
                 />
+              </View>
+            )}
+
+            {!isLoginValue && (
+              <View style={styles.inputGroup}>
+                <Text style={[styles.label, { color: colors.textSecondary }]}>TELÉFONO (WHATSAPP)</Text>
+                <TextInput
+                  accessibilityLabel="Teléfono (WhatsApp)"
+                  style={[styles.input, { backgroundColor: colors.surfaceHighlight, color: colors.textPrimary, borderColor: colors.border }]}
+                  value={phone}
+                  onChangeText={setPhone}
+                  placeholder="600 00 00 00"
+                  placeholderTextColor="#888"
+                  keyboardType="phone-pad"
+                  autoComplete="tel"
+                  textContentType="telephoneNumber"
+                />
+                <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 6, lineHeight: 17 }}>
+                  Tus deportistas te enviarán el resumen de sus entrenamientos directamente a este WhatsApp.
+                </Text>
               </View>
             )}
 

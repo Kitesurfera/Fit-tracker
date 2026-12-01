@@ -777,9 +777,11 @@ export default function TrainingModeScreen() {
   // Pantalla "¿Enviar el resumen por WhatsApp?" (con el mensaje ya preparado)
   const [shareMessage, setShareMessage] = useState<string | null>(null);
   const [shareSent, setShareSent] = useState(false);
+  const [shareTrainer, setShareTrainer] = useState<{ name: string; phone: string } | null>(null);
+  const trainerFirstName = (shareTrainer?.name || '').trim().split(' ')[0];
   const sendSummaryNow = () => {
     if (!shareMessage) return;
-    openWhatsApp(shareMessage);   // lo primero, directamente desde el toque
+    openWhatsApp(shareMessage, shareTrainer?.phone);   // lo primero, directamente desde el toque
     setShareSent(true);
   };
   const closeShare = () => { setShareMessage(null); setShareSent(false); goBack(router); };
@@ -813,8 +815,10 @@ export default function TrainingModeScreen() {
         }
   
         // Guardado: preparamos el resumen (con el último bienestar) y preguntamos si enviarlo por WhatsApp
-        let latestWellness: any = {};
-        try { latestWellness = (await api.getSummary())?.latest_wellness || {}; } catch (e) { console.log(e); }
+        // (y el teléfono de su entrenador, para abrir su chat directamente)
+        const [summaryRes, trainerRes] = await Promise.all([api.getSummary().catch(() => null), api.getMyTrainer().catch(() => null)]);
+        const latestWellness: any = summaryRes?.latest_wellness || {};
+        setShareTrainer(trainerRes ? { name: trainerRes.name, phone: trainerRes.phone } : null);
         setShareSent(false);
         setShareMessage(buildWhatsAppMessage(data, latestWellness));
       } catch (e) { 
@@ -1863,9 +1867,13 @@ export default function TrainingModeScreen() {
             </View>
             <Text style={{ fontSize: 20, fontWeight: '900', color: colors.textPrimary, textAlign: 'center' }}>{shareSent ? 'Abriendo WhatsApp…' : '¡Buen trabajo! Sesión guardada'}</Text>
             <Text style={{ fontSize: 14, color: colors.textSecondary, textAlign: 'center', marginTop: 6, lineHeight: 20 }}>
-              {shareSent
-                ? 'Elige a tu entrenador en WhatsApp y pulsa enviar. Si no se ha abierto, vuelve a pulsar el botón.'
-                : '¿Quieres enviarle el resumen a tu entrenador por WhatsApp?'}
+              {shareTrainer?.phone
+                ? (shareSent
+                    ? `Pulsa enviar en el chat con ${trainerFirstName}. Si no se ha abierto, vuelve a pulsar el botón.`
+                    : `¿Quieres enviarle el resumen a ${trainerFirstName || 'tu entrenador'} por WhatsApp? Se abrirá vuestro chat con el mensaje ya escrito.`)
+                : (shareSent
+                    ? 'Elige a tu entrenador en WhatsApp y pulsa enviar. Si no se ha abierto, vuelve a pulsar el botón.'
+                    : '¿Quieres enviarle el resumen a tu entrenador por WhatsApp?')}
             </Text>
           </View>
           <ScrollView style={{ maxHeight: 190, marginTop: 14, backgroundColor: colors.surfaceHighlight, borderRadius: 12 }} contentContainerStyle={{ padding: 12 }}>
@@ -1874,7 +1882,7 @@ export default function TrainingModeScreen() {
           <TouchableOpacity accessibilityRole="button" accessibilityLabel="Enviar por WhatsApp" onPress={sendSummaryNow}
             style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#25D366', borderRadius: 14, paddingVertical: 15, marginTop: 16 }}>
             <Ionicons name="logo-whatsapp" size={20} color="#FFF" />
-            <Text style={{ color: '#FFF', fontWeight: '900', fontSize: 16 }}>{shareSent ? 'Abrir WhatsApp otra vez' : 'Enviar por WhatsApp'}</Text>
+            <Text style={{ color: '#FFF', fontWeight: '900', fontSize: 16 }}>{shareSent ? 'Abrir WhatsApp otra vez' : trainerFirstName && shareTrainer?.phone ? `Enviar a ${trainerFirstName}` : 'Enviar por WhatsApp'}</Text>
           </TouchableOpacity>
           <TouchableOpacity accessibilityRole="button" accessibilityLabel={shareSent ? 'Hecho, volver' : 'Ahora no'} onPress={closeShare} style={{ alignItems: 'center', paddingVertical: 14, marginTop: 4 }}>
             <Text style={{ color: shareSent ? colors.primary : colors.textSecondary, fontWeight: '800', fontSize: 15 }}>{shareSent ? 'Hecho, volver' : 'Ahora no'}</Text>
