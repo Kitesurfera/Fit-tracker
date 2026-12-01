@@ -11,7 +11,7 @@ const MAX_STATIC_ENTRIES = 150;
 
 const PAGES = [
   '/', '/home', '/calendar', '/tests', '/analytics', '/settings',
-  '/training-mode', '/test-mode', '/athlete-detail', '/add-workout', '/edit-workout',
+  '/training-mode', '/test-mode', '/athlete-detail', '/add-workout', '/edit-workout', '/workout-summary',
   '/add-test', '/periodization', '/progress',
 ];
 

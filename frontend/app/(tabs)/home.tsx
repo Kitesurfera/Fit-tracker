@@ -15,7 +15,9 @@ import WellnessModal from '../../src/components/WellnessModal';
 import { syncManager } from '../../src/offline';
 import { useTrainer } from '../../src/context/TrainerContext';
 import { localDateStr, friendlyDate } from '../../src/utils/dates';
-import { openWhatsApp } from '../../src/utils/whatsapp';
+import { openWhatsApp, isValidIntlPhone } from '../../src/utils/whatsapp';
+import SummaryChannelsPicker from '../../src/components/SummaryChannelsPicker';
+import PhoneInput from '../../src/components/PhoneInput';
 
 const DAILY_TIPS = [
   "El descanso es tan importante como tu serie más pesada.",
@@ -63,7 +65,27 @@ const getValidAvatarUrl = (url: any) => {
 type ReadinessStatus = 'RED' | 'YELLOW' | 'GREEN' | 'GRAY';
 
 export default function HomeScreen() {
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading: authLoading, updateUser } = useAuth();
+  // Contacto del entrenador de la deportista (para abrir su chat de WhatsApp directamente)
+  const [trainerContact, setTrainerContact] = useState<{ name: string; phone: string } | null>(null);
+  // Entrenador que aún no ha elegido cómo recibir los resúmenes (app y/o WhatsApp): se lo preguntamos aquí mismo
+  const [coachCh, setCoachCh] = useState({ app: false, whatsapp: false, phone: '' });
+  const [savingCoachCh, setSavingCoachCh] = useState(false);
+  const saveCoachChannels = async () => {
+    if (!coachCh.app && !coachCh.whatsapp) { Alert.alert('Elige al menos una', 'Notificación en la app, WhatsApp o las dos.'); return; }
+    if (coachCh.whatsapp && !isValidIntlPhone(coachCh.phone)) { Alert.alert('Falta tu teléfono', 'Para WhatsApp, elige el prefijo del país y escribe tu teléfono.'); return; }
+    setSavingCoachCh(true);
+    try {
+      await api.updateProfile(coachCh.whatsapp ? { phone: coachCh.phone, summary_whatsapp: true } : { summary_whatsapp: false });
+      await api.savePushPrefs({ workout_completed: coachCh.app, workout_skipped: coachCh.app });
+      updateUser(coachCh.whatsapp ? { phone: coachCh.phone, summary_whatsapp: true } : { summary_whatsapp: false });
+      if (coachCh.app) Alert.alert('¡Listo!', 'Para que la notificación te llegue al móvil, activa «Avisos en este dispositivo» en Ajustes → Notificaciones en el móvil.');
+    } catch (e: any) {
+      Alert.alert('Error', e?.message || 'No se pudo guardar.');
+    } finally {
+      setSavingCoachCh(false);
+    }
+  };
   const { colors } = useTheme();
   const router = useRouter();
   const { setSelectedAthlete } = useTrainer();
@@ -272,6 +294,7 @@ export default function HomeScreen() {
         setWorkouts(sortedWorkouts);
         setSummary(sData);
         setWellnessHistory(Array.isArray(wellnessData) ? wellnessData : []);
+        api.getMyTrainer().then(t => setTrainerContact({ name: t.name, phone: t.whatsapp ? t.phone : '' })).catch(() => {});
         
         let foundMicro = null;
         const todayWorkout = sortedWorkouts.find((w: any) => w.date === todayStr);
@@ -420,6 +443,9 @@ export default function HomeScreen() {
   const showMessage = (title: string, message: string) => { if (Platform.OS === 'web') window.alert(`${title}\n\n${message}`); else Alert.alert(title, message); };
 
   const handleSaveAthlete = async () => {
+    // Teléfono: con su prefijo (si está vacío no pasa nada); sin prefijo WhatsApp no sabría a qué país llamar
+    const p = (athleteForm.phone || '').trim();
+    if (p && !isValidIntlPhone(p) && p !== (athletes.find((x: any) => x.id === editingAthleteId)?.phone || '')) { Alert.alert('Teléfono incompleto', 'Elige el prefijo del país y escribe el número.'); return; }
     if (!athleteForm.name || !athleteForm.email || (!editingAthleteId && !athleteForm.password)) { showMessage("Campos incompletos", "Rellena todos los datos obligatorios."); return; }
     if (athleteForm.password && athleteForm.password.length < 8) { showMessage("Contraseña demasiado corta", "La contraseña debe tener al menos 8 caracteres."); return; }
     try { 
@@ -496,7 +522,7 @@ export default function HomeScreen() {
                     trainingDetails +
                     sessionDiscomfortsText;
 
-    openWhatsApp(message);   // directamente desde el toque (en la web, si se espera antes, el móvil lo bloquea)
+    openWhatsApp(message, trainerContact?.phone);   // directamente desde el toque (en la web, si se espera antes, el móvil lo bloquea)
   };
 
   const todayOverview = useMemo(() => {
@@ -837,6 +863,17 @@ export default function HomeScreen() {
                 <Ionicons name="person-add" size={20} color="#FFF" />
               </TouchableOpacity>
             </View>
+            {user?.summary_whatsapp === undefined && (
+              <View accessibilityLabel="Cómo recibir los resúmenes" style={{ backgroundColor: colors.surface, borderColor: colors.primary + '55', borderWidth: 1, borderRadius: 16, padding: 14, marginTop: 14, gap: 10 }}>
+                <Text style={{ color: colors.textPrimary, fontSize: 14, fontWeight: '900' }}>¿Cómo quieres recibir los resúmenes de tus deportistas?</Text>
+                <Text style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 17 }}>Cuando terminen una sesión. Puedes elegir las dos y cambiarlo en Ajustes.</Text>
+                <SummaryChannelsPicker app={coachCh.app} whatsapp={coachCh.whatsapp} phone={coachCh.phone} colors={colors} onChange={setCoachCh} />
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel="Guardar cómo recibir los resúmenes" onPress={saveCoachChannels} disabled={savingCoachCh}
+                  style={{ backgroundColor: colors.primary, borderRadius: 12, paddingVertical: 12, alignItems: 'center', opacity: coachCh.app || coachCh.whatsapp ? 1 : 0.5 }}>
+                  {savingCoachCh ? <ActivityIndicator color="#FFF" size="small" /> : <Text style={{ color: '#FFF', fontWeight: '900' }}>Guardar</Text>}
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         }
         renderItem={({ item }) => {
@@ -909,7 +946,7 @@ export default function HomeScreen() {
                   {renderTodayStatus(item.todayWorkouts)}
                 </View>
                 {!!item.phone && (
-                  <TouchableOpacity onPress={() => Linking.openURL(`https://wa.me/${item.phone.replace(/\D/g, '')}`)} style={styles.iconHitbox} accessibilityLabel={`WhatsApp a ${item.name}`}>
+                  <TouchableOpacity onPress={() => openWhatsApp('', item.phone)} style={styles.iconHitbox} accessibilityLabel={`WhatsApp a ${item.name}`}>
                     <Ionicons name="logo-whatsapp" size={20} color="#25D366" />
                   </TouchableOpacity>
                 )}
@@ -961,7 +998,7 @@ export default function HomeScreen() {
               <TextInput style={[styles.input, { color: colors.textPrimary, borderColor: colors.border }]} placeholder="Email" placeholderTextColor="#888" autoCapitalize="none" keyboardType="email-address" value={athleteForm.email} onChangeText={t => setAthleteForm({...athleteForm, email: t})} />
               <TextInput style={[styles.input, { color: colors.textPrimary, borderColor: colors.border }]} placeholder={editingAthleteId ? "Nueva Contraseña" : "Contraseña"} placeholderTextColor="#888" secureTextEntry value={athleteForm.password} onChangeText={t => setAthleteForm({...athleteForm, password: t})} />
               <TextInput style={[styles.input, { color: colors.textPrimary, borderColor: colors.border }]} placeholder="Deporte" placeholderTextColor="#888" value={athleteForm.sport} onChangeText={t => setAthleteForm({...athleteForm, sport: t})} />
-              <TextInput style={[styles.input, { color: colors.textPrimary, borderColor: colors.border }]} placeholder="Teléfono" placeholderTextColor="#888" keyboardType="phone-pad" value={athleteForm.phone} onChangeText={t => setAthleteForm({...athleteForm, phone: t})} />
+              <PhoneInput value={athleteForm.phone} onChange={v => setAthleteForm({ ...athleteForm, phone: v })} colors={colors} label="Teléfono de la deportista" />
               
               <View style={styles.genderRow}>
                 {['Masculino', 'Femenino'].map(g => (

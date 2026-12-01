@@ -185,7 +185,7 @@ def test_athlete_finishes_or_skips_and_trainer_is_notified(client, world, sent):
     client.put(f"/api/workouts/{w1}", headers=auth(A), json={"completed": True, "observations": "Muy bien", "completion_data": {"rpe": 7, "duration_seconds": 3300, "sore_joints": ["knees-left"]}})
     p = to(sent, "movil-entrenador")
     assert len(p) == 1 and p[0]["title"] == "✅ Ana ha terminado «Fuerza A»"
-    assert p[0]["body"] == "RPE 7/10 · 55 min · ha marcado molestias · «Muy bien»" and p[0]["url"].startswith("/athlete-detail?id=")
+    assert p[0]["body"] == "RPE 7/10 · 55 min · ha marcado molestias · «Muy bien»" and p[0]["url"].startswith("/workout-summary?id=")
     assert to(sent, "movil-ana") == []  # quien hace la acción no recibe el aviso
 
     sent.clear()

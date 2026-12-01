@@ -19,7 +19,7 @@ interface AuthContextType {
   token: string | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (name: string, email: string, password: string) => Promise<void>;
+  register: (name: string, email: string, password: string, extra?: { phone?: string; summary_app?: boolean; summary_whatsapp?: boolean }) => Promise<void>;
   loginWithToken: (token: string, user: User) => Promise<void>; // NUEVO: Para Google Auth
   logout: () => Promise<void>;
   updateUser: (data: Partial<User>) => void;
@@ -76,11 +76,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   // NUEVO: Función para registrar un usuario tradicional (necesaria para tu pantalla de login)
-  const register = async (name: string, email: string, password: string) => {
+  const register = async (name: string, email: string, password: string, extra: { phone?: string; summary_app?: boolean; summary_whatsapp?: boolean } = {}) => {
     const res = await fetch(`${BACKEND_URL}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, email, password }),
+      body: JSON.stringify({ name, email, password, ...extra }),
     });
 
     if (!res.ok) {

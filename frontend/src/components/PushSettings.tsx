@@ -17,8 +17,6 @@ const EVENTS: Record<'athlete' | 'trainer', EventInfo[]> = {
     { key: 'report_updates', label: 'Respuestas a tus informes', hint: 'Cuando tu entrenador responde o resuelve un problema que has informado', icon: 'construct-outline' },
   ],
   trainer: [
-    { key: 'workout_completed', label: 'Sesión terminada', hint: 'Con el esfuerzo (RPE), la duración y si hay molestias', icon: 'checkmark-circle-outline' },
-    { key: 'workout_skipped', label: 'Sesión no realizada', hint: 'Cuando una deportista marca que no la ha hecho, con el motivo', icon: 'play-skip-forward-outline' },
     { key: 'wellness_alert', label: 'Alertas de bienestar y lesiones', hint: 'Fatiga, dolor o estrés altos, mal sueño, molestias o una lesión', icon: 'warning-outline' },
     { key: 'wellness_submitted', label: 'Todos los formularios de bienestar', hint: 'Cada vez que una deportista lo rellena, aunque esté todo bien', icon: 'pulse-outline' },
     { key: 'video_uploaded', label: 'Vídeos de técnica', hint: 'Cuando suben un vídeo o te responden a un comentario', icon: 'videocam-outline' },
