@@ -80,3 +80,6 @@ agenthub/agents/youtube/db
 
 # Mobile development
 android-sdk/
+
+# Preferencias personales de Claude Code (no se suben)
+CLAUDE.local.md
