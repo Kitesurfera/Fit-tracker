@@ -145,6 +145,16 @@ export const api = {
     const res = await authFetch(`${BACKEND_URL}/api/notifications/read`, { method: 'POST', headers, body: JSON.stringify(ids ? { ids } : {}) });
     return res.json();
   },
+  deleteNotification: async (id: string): Promise<{ unread: number }> => {
+    const headers = await getAuthHeaders();
+    const res = await authFetch(`${BACKEND_URL}/api/notifications/${encodeURIComponent(id)}`, { method: 'DELETE', headers });
+    return res.json();
+  },
+  deleteAllNotifications: async (): Promise<{ deleted: number; unread: number }> => {
+    const headers = await getAuthHeaders();
+    const res = await authFetch(`${BACKEND_URL}/api/notifications`, { method: 'DELETE', headers });
+    return res.json();
+  },
   // Formulario de bienestar de un día (o el último) con el historial de los días anteriores
   getWellnessDetail: async (athleteId: string, date?: string) => {
     const headers = await getAuthHeaders();

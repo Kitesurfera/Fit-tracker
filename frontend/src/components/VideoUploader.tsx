@@ -6,7 +6,7 @@ import {
   uploadVideoFile, uploadVideoNative, pickVideoFileWeb, isTouchDevice, videoPosterUrl, prepareVideoForPlayback,
   MAX_VIDEO_MB, UploadedVideo, formatMB,
 } from '../utils/cloudinaryVideo';
-import { planVideo, CancelledError, CancelToken, VideoStage } from '../utils/videoPrep';
+import { planVideo, primeVideoElement, videoLimits, CancelledError, CancelToken, VideoStage } from '../utils/videoPrep';
 
 // Subir un vídeo de técnica: grabarlo en el momento o elegir uno ya grabado, con barra de progreso.
 // Vídeos de hasta 2 minutos. Si pesa demasiado se comprime en el móvil antes de subirlo y, donde se permite
@@ -53,19 +53,39 @@ export default function VideoUploader({ currentVideo, onUploadSuccess, colors, r
     setJob({ stage: 'analyzing', fraction: 0, part: 1, parts: 1 });
     const plan = await planVideo(file, { allowParts, token });
     const uploaded: UploadedVideo[] = [];
-    for (let i = 0; i < plan.parts; i++) {
-      const base = { part: i + 1, parts: plan.parts };
-      if (plan.compress) setJob({ stage: 'compressing', fraction: 0, ...base });
-      const piece = await plan.piece(i, f => setJob({ stage: 'compressing', fraction: f, ...base }));
-      setJob({ stage: 'uploading', fraction: 0, ...base });
-      uploaded.push(await uploadVideoFile(piece.blob, piece.name, f => setJob({ stage: 'uploading', fraction: f, ...base }), token));
+    let wholeInstead = false;
+    try {
+      for (let i = 0; i < plan.parts; i++) {
+        const base = { part: i + 1, parts: plan.parts };
+        if (plan.compress) setJob({ stage: 'compressing', fraction: 0, ...base });
+        let piece;
+        try {
+          piece = await plan.piece(i, f => setJob({ stage: 'compressing', fraction: f, ...base }));
+        } catch (e: any) {
+          // Si este móvil no consigue comprimirlo pero el original cabe en la nube, se sube entero
+          if (e instanceof CancelledError || i > 0 || file.size > videoLimits().safeUploadBytes) {
+            throw e instanceof CancelledError || e?.message?.startsWith('El móvil no ha dejado') ? e
+              : new Error(`${e?.message || 'No se pudo comprimir el vídeo.'} Si vuelve a fallar, recórtalo en la galería (2 minutos como máximo) o grábalo en 720p.`);
+          }
+          wholeInstead = true;
+          break;
+        }
+        setJob({ stage: 'uploading', fraction: 0, ...base });
+        uploaded.push(await uploadVideoFile(piece.blob, piece.name, f => setJob({ stage: 'uploading', fraction: f, ...base }), token));
+      }
+    } finally {
+      plan.close();
     }
-    if (plan.compress) {
+    if (wholeInstead) {
+      setJob({ stage: 'uploading', fraction: 0, part: 1, parts: 1 });
+      uploaded.push(await uploadVideoFile(file, file.name, f => setJob({ stage: 'uploading', fraction: f, part: 1, parts: 1 }), token));
+      setNotice('Este móvil no ha podido dividir el vídeo, así que se ha subido entero.');
+    } else if (plan.compress) {
       setNotice(plan.parts > 1
         ? `Era un vídeo largo: se ha dividido en ${plan.parts} partes de 2 minutos como máximo.`
         : `Era muy pesado (${formatMB(file.size)}): se ha comprimido antes de subirlo.`);
     }
-    finish(uploaded, plan.parts > 1 ? newGroupId() : undefined);
+    finish(uploaded, uploaded.length > 1 ? newGroupId() : undefined);
   };
 
   const pickAndUpload = async (camera: boolean) => {
@@ -73,6 +93,7 @@ export default function VideoUploader({ currentVideo, onUploadSuccess, colors, r
     const token: CancelToken = { cancelled: false };
     try {
       if (Platform.OS === 'web') {
+        primeVideoElement(); // en el mismo toque: Safari (iPhone) solo deja reproducir vídeos tras un toque
         const file = await pickVideoFileWeb(camera);
         if (!file) return;
         tokenRef.current = token;
