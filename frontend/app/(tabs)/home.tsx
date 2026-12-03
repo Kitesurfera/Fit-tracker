@@ -18,6 +18,7 @@ import { localDateStr, friendlyDate } from '../../src/utils/dates';
 import { openWhatsApp, isValidIntlPhone } from '../../src/utils/whatsapp';
 import SummaryChannelsPicker from '../../src/components/SummaryChannelsPicker';
 import PhoneInput from '../../src/components/PhoneInput';
+import NotificationBell from '../../src/components/NotificationBell';
 
 const DAILY_TIPS = [
   "El descanso es tan importante como tu serie más pesada.",
@@ -670,9 +671,12 @@ export default function HomeScreen() {
               <Text style={[styles.welcomeText, { color: colors.textPrimary }, isDesktop && { fontSize: 32 }]}>Hola, {firstName} 💪</Text>
             </View>
           </View>
-          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Actualizar" onPress={handleManualUpdate} disabled={updating} style={styles.refreshBtn}>
-            {updating ? <ActivityIndicator size="small" color={colors.primary} /> : <Ionicons name="sync" size={24} color={colors.primary} />}
-          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <NotificationBell colors={colors} />
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Actualizar" onPress={handleManualUpdate} disabled={updating} style={styles.refreshBtn}>
+              {updating ? <ActivityIndicator size="small" color={colors.primary} /> : <Ionicons name="sync" size={24} color={colors.primary} />}
+            </TouchableOpacity>
+          </View>
         </View>
         
         <View style={[styles.tipCard, { backgroundColor: colors.surfaceHighlight }]}>
@@ -859,9 +863,12 @@ export default function HomeScreen() {
                   </Text>
                 )}
               </View>
-              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Añadir deportista" style={[styles.actionBtn, { backgroundColor: colors.primary }]} onPress={openNewAthlete}>
-                <Ionicons name="person-add" size={20} color="#FFF" />
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <NotificationBell colors={colors} />
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel="Añadir deportista" style={[styles.actionBtn, { backgroundColor: colors.primary }]} onPress={openNewAthlete}>
+                  <Ionicons name="person-add" size={20} color="#FFF" />
+                </TouchableOpacity>
+              </View>
             </View>
             {user?.summary_whatsapp === undefined && (
               <View accessibilityLabel="Cómo recibir los resúmenes" style={{ backgroundColor: colors.surface, borderColor: colors.primary + '55', borderWidth: 1, borderRadius: 16, padding: 14, marginTop: 14, gap: 10 }}>

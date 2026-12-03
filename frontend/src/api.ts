@@ -129,6 +129,30 @@ export const api = {
     return res.json();
   },
 
+  // --- BANDEJA DE NOTIFICACIONES (la campana de Inicio) ---
+  getNotifications: async (): Promise<{ items: any[]; unread: number }> => {
+    const headers = await getAuthHeaders();
+    const res = await authFetch(`${BACKEND_URL}/api/notifications`, { headers });
+    return res.json();
+  },
+  getUnreadNotifications: async (): Promise<{ unread: number }> => {
+    const headers = await getAuthHeaders();
+    const res = await authFetch(`${BACKEND_URL}/api/notifications/unread-count`, { headers });
+    return res.json();
+  },
+  markNotificationsRead: async (ids?: string[]): Promise<{ unread: number }> => {
+    const headers = await getAuthHeaders();
+    const res = await authFetch(`${BACKEND_URL}/api/notifications/read`, { method: 'POST', headers, body: JSON.stringify(ids ? { ids } : {}) });
+    return res.json();
+  },
+  // Formulario de bienestar de un día (o el último) con el historial de los días anteriores
+  getWellnessDetail: async (athleteId: string, date?: string) => {
+    const headers = await getAuthHeaders();
+    const q = new URLSearchParams({ athlete_id: athleteId, ...(date ? { date } : {}) }).toString();
+    const res = await authFetch(`${BACKEND_URL}/api/wellness/detail?${q}`, { headers });
+    return res.json();
+  },
+
   // --- INFORMES DE PROBLEMAS ---
   sendProblemReport: async (data: { category: string; area: string; description: string; screenshot?: string | null; diagnostics?: any }) => {
     const headers = await getAuthHeaders();
@@ -163,7 +187,7 @@ export const api = {
     const res = await authFetch(`${BACKEND_URL}/api/videos${query}`, { headers });
     return res.json();
   },
-  saveTechniqueVideo: async (data: { url: string; public_id?: string; athlete_id?: string; workout_id?: string; exercise_name?: string; exercise_key?: string }) => {
+  saveTechniqueVideo: async (data: { url: string; public_id?: string; athlete_id?: string; workout_id?: string; exercise_name?: string; exercise_key?: string; group_id?: string; part?: number; parts?: number }) => {
     const headers = await getAuthHeaders();
     const res = await authFetch(`${BACKEND_URL}/api/videos`, { method: 'POST', headers, body: JSON.stringify(data) });
     return res.json();

@@ -6,7 +6,7 @@ import base64
 
 import pytest
 
-from test_push_notifications import auth, client, ep, sent, server, to, world  # noqa: F401  (fixtures compartidos)
+from test_push_notifications import auth, client, ep, path, sent, server, to, world  # noqa: F401  (fixtures compartidos)
 
 PNG_1PX = "data:image/png;base64," + base64.b64encode(bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
@@ -43,7 +43,7 @@ def test_athlete_report_is_saved_emailed_and_trainer_notified(client, world, sen
 
     # Aviso al móvil del entrenador (no a la deportista)
     p = to(sent, "movil-entrenador")
-    assert p[0]["title"] == "🐞 Ana ha informado de un problema" and p[0]["url"] == "/settings?reports=1"
+    assert p[0]["title"] == "🐞 Ana ha informado de un problema" and path(p[0]["url"]) == "/settings?reports=1"
     assert to(sent, "movil-ana") == []
 
     # El entrenador lo ve en su lista, con la captura; la deportista ve los suyos

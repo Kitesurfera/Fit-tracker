@@ -4,6 +4,7 @@
     pytest tests/test_push_notifications.py
 """
 import base64
+import re
 import json
 import os
 import sys
@@ -77,6 +78,11 @@ def world(client):
     return dict(trainer=trainer, athlete=athlete, athlete_id=athlete_id)
 
 
+def path(url):
+    """El enlace sin el id de la notificación (…&nid=…), que cambia en cada aviso."""
+    return re.sub(r"[?&]nid=[^&]+", "", url)
+
+
 def to(sent, name):
     return [p for e, p in sent if e == ep(name)]
 
@@ -142,7 +148,7 @@ def test_trainer_actions_notify_the_athlete_on_every_device(client, world, sent)
     wid = client.post("/api/workouts", headers=auth(T), json={"title": "Fuerza A", "date": FUTURE, "exercises": [{"name": "Sentadilla"}], "athlete_id": world["athlete_id"]}).json()["id"]
     assert len(to(sent, "movil-ana")) == 1 and len(to(sent, "tablet-ana")) == 1 and to(sent, "movil-entrenador") == []
     p = to(sent, "movil-ana")[0]
-    assert p["title"] == "🏋️ Nueva sesión: Fuerza A" and "Andre" in p["body"] and p["url"] == "/home"
+    assert p["title"] == "🏋️ Nueva sesión: Fuerza A" and "Andre" in p["body"] and path(p["url"]) == f"/workout-summary?id={wid}"
 
     sent.clear()
     client.post("/api/workouts/bulk", headers=auth(T), json={"workouts": [
@@ -206,7 +212,7 @@ def test_coach_notes_notify_only_new_or_changed_notes(client, world, sent):
     cd["exercise_results"][1]["coach_note"] = "Codos a 45 grados"
     client.put(f"/api/workouts/{wid}", headers=auth(T), json={"completion_data": cd})
     p = to(sent, "movil-ana")
-    assert p[0]["title"] == "📝 Nota de tu entrenador: Press" and p[0]["body"] == "Codos a 45 grados" and p[0]["url"] == "/analytics?tab=feedback"
+    assert p[0]["title"] == "📝 Nota de tu entrenador: Press" and p[0]["body"] == "Codos a 45 grados" and path(p[0]["url"]) == f"/workout-summary?id={wid}"
     sent.clear()
     cd["hiit_results"][0]["hiit_exercises"][0]["coach_note"] = "Más ritmo"
     client.put(f"/api/workouts/{wid}", headers=auth(T), json={"completion_data": cd})
