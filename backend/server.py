@@ -617,8 +617,17 @@ async def push_to_user(user_id: str, event: Optional[str], title: str, body: str
         target = await db.users.find_one({"id": user_id}, {"_id": 0, "role": 1, "push_prefs": 1})
         if not target or (event and not push_pref_enabled(target, event)):
             return 0
+        url = url or "/"
+        if event:
+            # Se guarda en la bandeja de la app (la campana de Inicio) y el enlace lleva su id para marcarlo como leído
+            nid = str(uuid.uuid4())
+            url = f"{url}{'&' if '?' in url else '?'}nid={nid}"
+            now = datetime.now(timezone.utc)
+            await db.notifications.insert_one({"id": nid, "user_id": user_id, "event": event, "title": title[:120], "body": body[:400],
+                                               "url": url, "read": False, "created_at": now.isoformat()})
+            await db.notifications.delete_many({"user_id": user_id, "created_at": {"$lt": (now - timedelta(days=60)).isoformat()}})
         subs = await db.push_subscriptions.find({"user_id": user_id}, {"_id": 0, "endpoint": 1, "keys": 1}).to_list(20)
-        payload = {"title": title[:120], "body": body[:400], "url": url or "/", "tag": tag or event or "general"}
+        payload = {"title": title[:120], "body": body[:400], "url": url, "tag": tag or event or "general"}
         return await asyncio.wait_for(deliver_push(subs, payload), timeout=12)
     except Exception as e:
         logger.error(f"No se pudo enviar el aviso push: {type(e).__name__}: {e}")
@@ -654,6 +663,12 @@ def fecha_amable(date_str: str) -> str:
     if d == today: return "hoy"
     if d == today + timedelta(days=1): return "mañana"
     return f"el {DIAS_SEMANA[d.weekday()]} {d.day}/{d.month}"
+
+def video_url_for(video: dict, athlete_id: Optional[str] = None) -> str:
+    """Enlace para un aviso de vídeo: los vídeos de esa sesión (o, si no tiene sesión, la sección de vídeos)."""
+    if video.get('workout_id'):
+        return f"/workout-summary?id={video['workout_id']}&focus=videos"
+    return "/analytics?tab=feedback" + (f"&athlete_id={athlete_id}" if athlete_id else "")
 
 def athlete_url(athlete: dict) -> str:
     from urllib.parse import urlencode
@@ -723,6 +738,27 @@ async def push_subscribe(data: PushSubscribeRequest, user=Depends(get_current_us
 async def push_unsubscribe(data: PushUnsubscribeRequest, user=Depends(get_current_user)):
     await db.push_subscriptions.delete_one({"endpoint": data.endpoint, "user_id": user['id']})
     return {"status": "unsubscribed", "devices": await db.push_subscriptions.count_documents({"user_id": user['id']})}
+
+class NotificationsRead(BaseModel):
+    ids: Optional[List[str]] = None   # sin ids: todas
+
+@api_router.get("/notifications")
+async def list_notifications(limit: int = 50, user=Depends(get_current_user)):
+    items = await db.notifications.find({"user_id": user['id']}, {"_id": 0}).sort("created_at", -1).to_list(max(1, min(limit, 100)))
+    unread = await db.notifications.count_documents({"user_id": user['id'], "read": False})
+    return {"items": items, "unread": unread}
+
+@api_router.get("/notifications/unread-count")
+async def unread_notifications(user=Depends(get_current_user)):
+    return {"unread": await db.notifications.count_documents({"user_id": user['id'], "read": False})}
+
+@api_router.post("/notifications/read")
+async def read_notifications(data: NotificationsRead, user=Depends(get_current_user)):
+    query: Dict[str, Any] = {"user_id": user['id'], "read": False}
+    if data.ids is not None:
+        query["id"] = {"$in": data.ids[:200]}
+    await db.notifications.update_many(query, {"$set": {"read": True}})
+    return {"unread": await db.notifications.count_documents({"user_id": user['id'], "read": False})}
 
 @api_router.post("/push/test")
 async def push_test(user=Depends(get_current_user)):
@@ -1252,6 +1288,10 @@ class TechniqueVideoCreate(BaseModel):
     workout_id: Optional[str] = None
     exercise_name: Optional[str] = ''
     exercise_key: Optional[str] = None
+    # Un vídeo largo se divide en partes: todas llevan el mismo group_id (part = 1..parts)
+    group_id: Optional[str] = None
+    part: Optional[int] = None
+    parts: Optional[int] = None
 
 class VideoCommentCreate(BaseModel):
     text: str
@@ -1386,7 +1426,19 @@ async def list_videos(athlete_id: Optional[str] = None, workout_id: Optional[str
     query: Dict[str, Any] = {"athlete_id": {"$in": athlete_ids}}
     if workout_id:
         query["workout_id"] = workout_id
-    return await db.technique_videos.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return order_video_parts(await db.technique_videos.find(query, {"_id": 0}).sort("created_at", -1).to_list(500))
+
+def order_video_parts(videos: List[dict]) -> List[dict]:
+    """Más recientes primero, pero las partes de un mismo vídeo largo juntas y en orden (parte 1, 2, 3…)."""
+    groups: Dict[str, List[dict]] = {}
+    order: List[str] = []
+    for v in videos:
+        key = v.get("group_id") or f"solo:{v.get('id')}"
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(v)
+    return [v for key in order for v in sorted(groups[key], key=lambda x: x.get("part") or 1)]
 
 @api_router.post("/videos")
 async def create_video(data: TechniqueVideoCreate, background_tasks: BackgroundTasks, user=Depends(get_current_user)):
@@ -1400,10 +1452,12 @@ async def create_video(data: TechniqueVideoCreate, background_tasks: BackgroundT
         if not workout:
             raise HTTPException(status_code=404, detail="Sesión no encontrada")
         # Un vídeo por ejercicio y sesión: si se vuelve a grabar, el nuevo sustituye al anterior
+        # (las partes del mismo vídeo largo, con el mismo group_id, se quedan todas)
         if data.exercise_key is not None:
-            old_videos = await db.technique_videos.find({"athlete_id": athlete_id, "workout_id": data.workout_id, "exercise_key": data.exercise_key}, {"_id": 0}).to_list(20)
+            old_videos = await db.technique_videos.find({"athlete_id": athlete_id, "workout_id": data.workout_id, "exercise_key": data.exercise_key}, {"_id": 0}).to_list(50)
             for old in old_videos:
-                if old.get('url') != data.url:
+                same_group = bool(data.group_id) and old.get('group_id') == data.group_id
+                if old.get('url') != data.url and not same_group:
                     await _remove_video(old)
     video = {
         "id": str(uuid.uuid4()), "athlete_id": athlete_id, "trainer_id": athlete.get('trainer_id') if user['role'] != 'trainer' else user['id'],
@@ -1411,15 +1465,20 @@ async def create_video(data: TechniqueVideoCreate, background_tasks: BackgroundT
         "workout_date": (workout or {}).get('date', datetime.now(timezone.utc).date().isoformat()),
         "exercise_name": (data.exercise_name or '').strip(), "exercise_key": data.exercise_key,
         "url": data.url, "public_id": data.public_id or cloudinary_public_id(data.url),
+        "group_id": (data.group_id or '')[:64] or None,
+        "part": max(1, int(data.part)) if data.part else None,
+        "parts": max(1, min(int(data.parts), 20)) if data.parts else None,
         "comments": [], "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.technique_videos.insert_one(video)
     video.pop('_id', None)
-    if user['role'] == 'athlete' and user.get('trainer_id'):
+    # Un vídeo largo se sube en varias partes: se avisa una sola vez, con la última
+    total = video.get('parts') or 1
+    if user['role'] == 'athlete' and user.get('trainer_id') and (video.get('part') or 1) >= total:
         where = f" ({video['workout_title']})" if video.get('workout_title') else ''
         await push_event(background_tasks, user['trainer_id'], "video_uploaded", f"🎥 {user.get('name', 'Tu deportista')} ha subido un vídeo",
-                         f"{video['exercise_name'] or 'Vídeo de técnica'}{where}. Pulsa para verlo y corregir.",
-                         f"/analytics?tab=feedback&athlete_id={user['id']}", f"video-{video['id']}")
+                         f"{video['exercise_name'] or 'Vídeo de técnica'}{where}{f' ({total} partes)' if total > 1 else ''}. Pulsa para verlo y corregir.",
+                         video_url_for(video, user['id']), f"video-{video['id']}")
     return video
 
 @api_router.delete("/videos/{video_id}")
@@ -1444,10 +1503,10 @@ async def add_video_comment(video_id: str, data: VideoCommentCreate, background_
     exercise = video.get('exercise_name') or 'técnica'
     if user['role'] == 'trainer':
         await push_event(background_tasks, video['athlete_id'], "coach_feedback", f"🎥 Corrección en tu vídeo de {exercise}",
-                         text, "/analytics?tab=feedback", f"video-{video_id}")
+                         text, video_url_for(video), f"video-{video_id}")
     elif user.get('trainer_id'):
         await push_event(background_tasks, user['trainer_id'], "video_uploaded", f"💬 {user.get('name', 'Tu deportista')} ha comentado su vídeo",
-                         f"{exercise}: {text}", f"/analytics?tab=feedback&athlete_id={user['id']}", f"video-{video_id}")
+                         f"{exercise}: {text}", video_url_for(video, user['id']), f"video-{video_id}")
     return comment
 
 @api_router.delete("/videos/{video_id}/comments/{comment_id}")
@@ -1467,6 +1526,16 @@ async def get_wellness_history(athlete_id: str, user=Depends(get_current_user)):
     await ensure_athlete_access(user, athlete_id)
     history = await db.wellness.find({"athlete_id": athlete_id}, {"_id": 0}).sort("date", -1).to_list(7)
     return history[::-1]
+
+@api_router.get("/wellness/detail")
+async def wellness_detail(athlete_id: str, date: Optional[str] = None, user=Depends(get_current_user)):
+    athlete = await ensure_athlete_access(user, athlete_id)
+    history = await db.wellness.find({"athlete_id": athlete_id}, {"_id": 0}).sort("date", -1).to_list(60)
+    entry = next((h for h in history if date and h.get('date') == date), None) or (history[0] if history else None)
+    if entry:
+        history = [h for h in history if h.get('date', '') <= entry.get('date', '')]
+    keys = ("id", "name", "gender", "phone", "sport", "is_injured", "injury_notes", "last_period_date", "cycle_length", "period_length", "is_bleeding")
+    return {"athlete": {k: athlete.get(k) for k in keys}, "entry": entry, "history": history[:14]}
 
 @api_router.post("/wellness")
 async def create_wellness(data: WellnessCreate, background_tasks: BackgroundTasks, user=Depends(get_current_user)):
@@ -1555,7 +1624,7 @@ async def create_wellness(data: WellnessCreate, background_tasks: BackgroundTask
         name = user.get('name', 'Tu deportista')
         target = await db.users.find_one({"id": user['trainer_id']}, {"_id": 0, "role": 1, "push_prefs": 1})
         if target:
-            url, tag = athlete_url(user), f"wellness-{user['id']}"
+            url, tag = f"/wellness-detail?athlete_id={user['id']}&date={target_date}", f"wellness-{user['id']}"
             if alerts and push_pref_enabled(target, "wellness_alert"):
                 await push_event(background_tasks, user['trainer_id'], "wellness_alert", f"⚠️ Alerta de bienestar: {name}", resumen, url, tag)
             elif push_pref_enabled(target, "wellness_submitted"):
@@ -1657,7 +1726,7 @@ async def update_profile(data: ProfileUpdate, background_tasks: BackgroundTasks,
     if user['role'] == 'athlete' and user.get('trainer_id') and update_data.get('is_injured') is True and not user.get('is_injured'):
         notes = (update_data.get('injury_notes') or user.get('injury_notes') or '').strip()
         await push_event(background_tasks, user['trainer_id'], "wellness_alert", f"🩹 {user.get('name', 'Tu deportista')} ha marcado una lesión",
-                         notes[:200] or "Revisa su perfil y ajusta las próximas sesiones.", athlete_url(user), f"injury-{user['id']}")
+                         notes[:200] or "Revisa su perfil y ajusta las próximas sesiones.", f"/wellness-detail?athlete_id={user['id']}", f"injury-{user['id']}")
     return {"status": "success"}
 
 @api_router.get("/my-trainer")
@@ -1766,7 +1835,7 @@ async def create_workout(data: WorkoutCreate, background_tasks: BackgroundTasks,
             await notify(background_tasks, send_email_async, athlete['email'], titulo, mensaje_html)
         kind = "batería de tests" if data.is_test_battery else "sesión"
         await push_event(background_tasks, data.athlete_id, "workout_assigned", f"🏋️ Nueva {kind}: {data.title}",
-                         f"{user.get('name', 'Tu entrenador')} te la ha programado para {fecha_amable(data.date)}.", "/home", "new-workouts")
+                         f"{user.get('name', 'Tu entrenador')} te la ha programado para {fecha_amable(data.date)}.", f"/workout-summary?id={workout['id']}", "new-workouts")
 
     return workout
 
@@ -1814,9 +1883,12 @@ async def create_workouts_bulk(data: WorkoutBulkCreate, background_tasks: Backgr
                 mine = sorted((wk for wk in data.workouts if wk.athlete_id == a_id), key=lambda wk: wk.date)
                 if len(mine) == 1:
                     title, body = f"🏋️ Nueva sesión: {mine[0].title}", f"{user.get('name', 'Tu entrenador')} te la ha programado para {fecha_amable(mine[0].date)}."
+                    first = next((nw for nw in new_workouts if nw['athlete_id'] == a_id), None)
+                    url = f"/workout-summary?id={first['id']}" if first else "/calendar"
                 else:
                     title, body = f"📅 Tienes {len(mine)} sesiones nuevas", f"La primera es {fecha_amable(mine[0].date)}: {mine[0].title}."
-                await push_event(background_tasks, a_id, "workout_assigned", title, body, "/home", "new-workouts")
+                    url = "/calendar"
+                await push_event(background_tasks, a_id, "workout_assigned", title, body, url, "new-workouts")
 
     return {"status": "success", "inserted": len(new_workouts)}
 
@@ -1885,7 +1957,7 @@ async def notify_workout_update(background_tasks: BackgroundTasks, user: dict, e
             exercise, note = changed[0]
             more = f" (y {len(changed) - 1} más)" if len(changed) > 1 else ""
             await push_event(background_tasks, athlete_id, "coach_feedback", f"📝 Nota de tu entrenador: {exercise}{more}",
-                             note, "/analytics?tab=feedback", f"notes-{wid}")
+                             note, f"/workout-summary?id={wid}", f"notes-{wid}")
     if existing.get('completed') or update.get('completed'):
         return
     old_date = existing.get('date') or ''
@@ -1894,10 +1966,10 @@ async def notify_workout_update(background_tasks: BackgroundTasks, user: dict, e
         return
     if new_date != old_date:
         await push_event(background_tasks, athlete_id, "workout_changed", f"📅 Sesión movida: {title}",
-                         f"Ahora es {fecha_amable(new_date)} (antes, {fecha_amable(old_date)}).", "/home", f"workout-{wid}")
+                         f"Ahora es {fecha_amable(new_date)} (antes, {fecha_amable(old_date)}).", f"/workout-summary?id={wid}", f"workout-{wid}")
     elif any(k in update and (update[k] or '') != (existing.get(k) or '') for k in ('exercises', 'title', 'notes')):
         await push_event(background_tasks, athlete_id, "workout_changed", f"✏️ Cambios en tu sesión: {title}",
-                         f"Tu entrenador la ha actualizado. Es {fecha_amable(new_date)}.", "/home", f"workout-{wid}")
+                         f"Tu entrenador la ha actualizado. Es {fecha_amable(new_date)}.", f"/workout-summary?id={wid}", f"workout-{wid}")
 
 @api_router.get("/workouts/{workout_id}")
 async def get_workout(workout_id: str, user=Depends(get_current_user)):
@@ -1922,7 +1994,7 @@ async def delete_workout(workout_id: str, background_tasks: BackgroundTasks, use
     await db.workouts.delete_one({"id": workout_id})
     if user['role'] == 'trainer' and not existing.get('completed') and (existing.get('date') or '') >= local_today():
         await push_event(background_tasks, existing.get('athlete_id'), "workout_changed", f"🗑️ Sesión eliminada: {existing.get('title', '')}",
-                         f"Tu entrenador ha quitado la sesión de {fecha_amable(existing.get('date', ''))}.", "/home", f"workout-{workout_id}")
+                         f"Tu entrenador ha quitado la sesión de {fecha_amable(existing.get('date', ''))}.", "/calendar", f"workout-{workout_id}")
     return {"status": "success"}
 
 # --- PERIODIZACIÓN (Simplified Tree) ---

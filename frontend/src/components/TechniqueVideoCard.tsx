@@ -86,11 +86,18 @@ export default function TechniqueVideoCard({ video, colors, currentUser, onChang
   const authorLabel = (c: any) => c.author_id === currentUser?.id ? 'Tú' : c.author_role === 'trainer' ? 'Entrenador' : (c.author_name || 'Deportista');
 
   return (
-    <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]} accessibilityLabel={`Vídeo de ${video.exercise_name || 'técnica'}`}>
+    <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]} accessibilityLabel={`Vídeo de ${video.exercise_name || 'técnica'}${Number(video.parts) > 1 ? `, parte ${video.part || 1} de ${video.parts}` : ''}`}>
       <View style={styles.header}>
         <View style={[styles.icon, { backgroundColor: colors.primary + '18' }]}><Ionicons name="videocam" size={18} color={colors.primary} /></View>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={{ color: colors.textPrimary, fontWeight: '800', fontSize: 15 }} numberOfLines={1}>{video.exercise_name || 'Vídeo de técnica'}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Text style={{ color: colors.textPrimary, fontWeight: '800', fontSize: 15, flexShrink: 1 }} numberOfLines={1}>{video.exercise_name || 'Vídeo de técnica'}</Text>
+            {Number(video.parts) > 1 && (
+              <View style={{ backgroundColor: colors.primary + '18', borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2 }}>
+                <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '900' }}>Parte {video.part || 1} de {video.parts}</Text>
+              </View>
+            )}
+          </View>
           <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 2 }} numberOfLines={1}>
             {[video.workout_title, video.workout_date ? friendlyDate(video.workout_date) : ''].filter(Boolean).join(' · ')}
           </Text>

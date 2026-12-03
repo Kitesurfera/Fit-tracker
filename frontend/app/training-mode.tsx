@@ -17,7 +17,7 @@ import { api } from '../src/api';
 import { useAuth } from '../src/context/AuthContext';
 import TimerRing from '../src/components/training/TimerRing';
 import TimerControls from '../src/components/training/TimerControls';
-import VideoUploader from '../src/components/VideoUploader';
+import VideoUploader, { UploadedVideoGroup } from '../src/components/VideoUploader';
 import TechniqueVideoPlayer from '../src/components/TechniqueVideoPlayer';
 import { localDateStr } from '../src/utils/dates';
 import { goBack } from '../src/utils/navigation';
@@ -102,7 +102,7 @@ export default function TrainingModeScreen() {
   
   const [recordedVideos, setRecordedVideos] = useState<Record<string, string>>({});
   // Id de cada vídeo ya guardado en el servidor (clave del ejercicio → id), para poder borrarlo
-  const [videoIds, setVideoIds] = useState<Record<string, string>>({});
+  const [videoIds, setVideoIds] = useState<Record<string, string[]>>({}); // un ejercicio puede tener varias partes
   const [expandedVideo, setExpandedVideo] = useState<string | null>(null);
   const displayVideos = recordedVideos;
   
@@ -396,8 +396,9 @@ export default function TrainingModeScreen() {
           setWorkout(currentWorkout);
           api.getTechniqueVideos({ workout_id: currentWorkout.id, athlete_id: currentWorkout.athlete_id }).then((list: any[]) => {
             if (!isMounted || !Array.isArray(list)) return;
-            const urls: Record<string, string> = {}, ids: Record<string, string> = {};
-            list.forEach(v => { if (v.exercise_key != null) { urls[v.exercise_key] = v.url; ids[v.exercise_key] = v.id; } });
+            const urls: Record<string, string> = {}, ids: Record<string, string[]> = {};
+            // La lista viene con las partes juntas y en orden: la primera es la que se muestra
+            list.forEach(v => { if (v.exercise_key != null) { if (!urls[v.exercise_key]) urls[v.exercise_key] = v.url; (ids[v.exercise_key] = ids[v.exercise_key] || []).push(v.id); } });
             setRecordedVideos(prev => ({ ...prev, ...urls }));
             setVideoIds(ids);
           }).catch(() => {});
@@ -1009,15 +1010,22 @@ export default function TrainingModeScreen() {
   };
 
   // El vídeo se guarda en el servidor nada más subirlo (aunque no se termine la sesión)
-  const handleVideoUploaded = async (key: string, url: string, meta?: { publicId?: string }) => {
+  // Un vídeo largo llega dividido en partes (meta.parts): se guardan todas con el mismo grupo, en orden
+  const handleVideoUploaded = async (key: string, url: string, meta?: UploadedVideoGroup) => {
     setRecordedVideos(prev => ({ ...prev, [key]: url }));
     if (!url || !workout) return;
+    const parts = meta?.parts?.length ? meta.parts : [{ url, publicId: meta?.publicId }];
     try {
-      const saved = await api.saveTechniqueVideo({
-        url, public_id: meta?.publicId, athlete_id: workout.athlete_id, workout_id: workout.id,
-        exercise_name: exerciseNameForKey(key), exercise_key: key,
-      });
-      if (saved?.id) setVideoIds(prev => ({ ...prev, [key]: saved.id }));
+      const ids: string[] = [];
+      for (let i = 0; i < parts.length; i++) {
+        const saved = await api.saveTechniqueVideo({
+          url: parts[i].url, public_id: parts[i].publicId, athlete_id: workout.athlete_id, workout_id: workout.id,
+          exercise_name: exerciseNameForKey(key), exercise_key: key,
+          ...(parts.length > 1 ? { group_id: meta?.groupId, part: i + 1, parts: parts.length } : {}),
+        });
+        if (saved?.id) ids.push(saved.id);
+      }
+      setVideoIds(prev => ({ ...prev, [key]: ids }));
     } catch (e) {
       // Sin conexión: el vídeo queda en la sesión y se guardará al terminarla
       console.log('No se pudo registrar el vídeo ahora:', e);
@@ -1025,9 +1033,8 @@ export default function TrainingModeScreen() {
   };
 
   const handleVideoDeleted = async (key: string) => {
-    const id = videoIds[key];
     try {
-      if (id) await api.deleteTechniqueVideo(id);
+      for (const id of videoIds[key] || []) await api.deleteTechniqueVideo(id); // todas sus partes
       setRecordedVideos(prev => ({ ...prev, [key]: '' }));
       setVideoIds(prev => { const next = { ...prev }; delete next[key]; return next; });
     } catch (e: any) {
@@ -1043,6 +1050,7 @@ export default function TrainingModeScreen() {
           <Text style={{ color: colors.textSecondary, fontSize: 13, marginTop: -6 }}>{exerciseNameForKey(key)}</Text>
           <VideoUploader
             variant="full"
+            allowParts
             currentVideo={displayVideos[key]}
             onUploadSuccess={(url, meta) => handleVideoUploaded(key, url, meta)}
             onDelete={() => Alert.alert('Eliminar vídeo', '¿Seguro que quieres borrar este vídeo?', [

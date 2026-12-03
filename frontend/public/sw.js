@@ -109,7 +109,10 @@ self.addEventListener('push', (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch (e) { data = { body: event.data ? event.data.text() : '' }; }
   const title = data.title || 'AM Coaching';
-  event.waitUntil(self.registration.showNotification(title, {
+  // Si la app está abierta, que la campana de Inicio cuente la nueva notificación
+  const tellOpenApp = self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    .then((cs) => cs.forEach((c) => c.postMessage({ type: 'PUSH_RECEIVED' }))).catch(() => {});
+  event.waitUntil(Promise.all([tellOpenApp, self.registration.showNotification(title, {
     body: data.body || '',
     icon: '/icons/icon-192.png',
     badge: '/icons/badge-96.png',
@@ -117,7 +120,7 @@ self.addEventListener('push', (event) => {
     renotify: !!data.tag,          // si sustituye a otra del mismo tipo, vuelve a sonar
     lang: 'es',
     data: { url: data.url || '/' },
-  }));
+  })]));
 });
 
 // Al tocar la notificación: abre la app en la pantalla del aviso (si ya estaba abierta, la trae delante)

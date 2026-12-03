@@ -1,7 +1,9 @@
-// Resumen de una sesión hecha por una deportista (se abre al tocar la notificación "X ha terminado…").
-// Muestra el formulario final (esfuerzo, tiempo, sueño, molestias, observaciones), cada ejercicio con las series
+// Resumen de una sesión (se abre al tocar una notificación: "X ha terminado…", "Nueva sesión", "Nota del entrenador"…).
+// Hecha: el formulario final (esfuerzo, tiempo, sueño, molestias, observaciones), cada ejercicio con las series
 // o rondas saltadas y lo que anotó (pesos, repeticiones, notas), y los vídeos con su apartado de correcciones.
-import React, { useCallback, useEffect, useState } from 'react';
+// Sin hacer: la sesión programada (ejercicios, objetivos y notas) con el botón «Empezar» para la deportista.
+// Con ?focus=videos baja directamente a los vídeos (notificación de vídeo nuevo o de corrección).
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, StyleSheet, ActivityIndicator, RefreshControl } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -12,7 +14,7 @@ import { api } from '../src/api';
 import TechniqueVideoCard from '../src/components/TechniqueVideoCard';
 import { SLUG_TRANSLATIONS } from '../src/utils/bodyParts';
 import { strengthTarget, hiitTarget } from '../src/utils/exerciseFormat';
-import { friendlyDate } from '../src/utils/dates';
+import { friendlyDate, localDateStr } from '../src/utils/dates';
 
 const mmss = (sec?: number) => {
   if (!sec) return '–';
@@ -25,7 +27,10 @@ export default function WorkoutSummaryScreen() {
   const { colors } = useTheme();
   const { user } = useAuth();
   const router = useRouter();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, focus } = useLocalSearchParams<{ id: string; focus?: string }>();
+  const scrollRef = useRef<ScrollView>(null);
+  const videosY = useRef<number | null>(null);
+  const scrolledToVideos = useRef(false);
   const [workout, setWorkout] = useState<any>(null);
   const [videos, setVideos] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -57,6 +62,18 @@ export default function WorkoutSummaryScreen() {
   const isHiit = (workout?.exercises || [])[0]?.is_hiit_block === true || Array.isArray(cd.hiit_results);
   const rpe = Number(cd.rpe) || 0;
   const firstName = (workout?.athlete_name || '').split(' ')[0] || 'La deportista';
+  const isTrainer = user?.role === 'trainer';
+  const coachNoteLabel = isTrainer ? 'Tu nota' : 'Nota de tu entrenador';
+  const isPlanned = !!workout && !workout.completed && !skipped;
+  const canStart = isPlanned && !isTrainer && String(workout?.date || '') <= localDateStr();
+
+  // Notificación de vídeo: en cuanto se conoce la posición de la sección de vídeos, baja hasta ella (una sola vez)
+  const scrollToVideos = () => {
+    if (focus !== 'videos' || scrolledToVideos.current || videosY.current === null) return;
+    scrolledToVideos.current = true;
+    setTimeout(() => scrollRef.current?.scrollTo({ y: Math.max(0, (videosY.current || 0) - 8), animated: true }), 150);
+  };
+  const startSession = () => router.push((workout?.is_test_battery ? `/test-mode?workoutId=${workout.id}` : `/training-mode?workoutId=${workout.id}`) as any);
 
   const card = (children: React.ReactNode, extra: any = {}) => (
     <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }, extra]}>{children}</View>
@@ -99,7 +116,7 @@ export default function WorkoutSummaryScreen() {
           {loggedW || loggedR ? `Anotó: ${[loggedW && `${loggedW} kg`, loggedR && `${loggedR} reps`].filter(Boolean).join(' × ')}` : 'No anotó peso ni repeticiones'}
         </Text>
         {!!String(r.athlete_note || '').trim() && <Text style={[styles.note, { color: colors.textPrimary, backgroundColor: colors.surfaceHighlight }]}>📝 «{r.athlete_note}»</Text>}
-        {!!String(r.coach_note || '').trim() && <Text style={[styles.note, { color: colors.primary, backgroundColor: colors.primary + '12' }]}>Tu nota: {r.coach_note}</Text>}
+        {!!String(r.coach_note || '').trim() && <Text style={[styles.note, { color: colors.primary, backgroundColor: colors.primary + '12' }]}>{coachNoteLabel}: {r.coach_note}</Text>}
       </View>
     );
   });
@@ -120,12 +137,94 @@ export default function WorkoutSummaryScreen() {
               {skippedRounds ? `${skippedRounds} ronda${skippedRounds > 1 ? 's' : ''} saltada${skippedRounds > 1 ? 's' : ''}` : 'Todas las rondas hechas'}
             </Text>
             {!!String(he.athlete_note || '').trim() && <Text style={[styles.note, { color: colors.textPrimary, backgroundColor: colors.surfaceHighlight }]}>📝 «{he.athlete_note}»</Text>}
-            {!!String(he.coach_note || '').trim() && <Text style={[styles.note, { color: colors.primary, backgroundColor: colors.primary + '12' }]}>Tu nota: {he.coach_note}</Text>}
+            {!!String(he.coach_note || '').trim() && <Text style={[styles.note, { color: colors.primary, backgroundColor: colors.primary + '12' }]}>{coachNoteLabel}: {he.coach_note}</Text>}
           </View>
         );
       })}
     </View>
   ));
+
+  // Vídeos de técnica con su apartado de correcciones (también en una sesión aún sin terminar)
+  const renderVideos = () => (
+    <>
+      <View onLayout={e => { videosY.current = e.nativeEvent.layout.y; scrollToVideos(); }}>
+        <Text style={[styles.section, { color: colors.textSecondary }]}>VÍDEOS DE TÉCNICA ({videos.length})</Text>
+      </View>
+      {videos.length === 0
+        ? card(<Text style={{ color: colors.textSecondary }}>{isTrainer ? 'No ha subido vídeos en esta sesión.' : 'No subiste vídeos en esta sesión.'}</Text>)
+        : videos.map(v => (
+          <View key={v.id} style={{ marginBottom: 12 }}>
+            <TechniqueVideoCard video={v} colors={colors} currentUser={user ? { id: user.id, role: user.role } : null}
+              onChange={nv => setVideos(prev => (nv ? prev.map(x => (x.id === nv.id ? nv : x)) : prev.filter(x => x.id !== v.id)))} />
+          </View>
+        ))}
+    </>
+  );
+
+  const plannedNote = (n: any) => String(n?.exercise_notes || n?.notes || n?.observations || '').trim();
+  const renderPlanned = () => {
+    const exercises = workout.exercises || [];
+    const hiit = exercises[0]?.is_hiit_block === true;
+    const generalNote = String(workout.notes || '').trim();
+    return (
+      <>
+        {card(
+          <View style={{ gap: 4 }}>
+            <Text style={{ color: colors.textPrimary, fontWeight: '900', fontSize: 15 }}>
+              {isTrainer ? `${firstName} aún no ha hecho esta sesión.` : canStart ? 'Tienes esta sesión pendiente.' : `Programada para ${friendlyDate(workout.date).toLowerCase()}.`}
+            </Text>
+            <Text style={{ color: colors.textSecondary, fontSize: 13 }}>
+              {exercises.length} {hiit ? (exercises.length === 1 ? 'bloque' : 'bloques') : (exercises.length === 1 ? 'ejercicio' : 'ejercicios')}
+              {isTrainer ? ' · Cuando la termine verás aquí su resumen.' : ''}
+            </Text>
+          </View>, { borderColor: colors.primary + '55' })}
+        {!!generalNote && (
+          <>
+            <Text style={[styles.section, { color: colors.textSecondary }]}>{isTrainer ? 'TUS NOTAS PARA LA SESIÓN' : 'NOTAS DE TU ENTRENADOR'}</Text>
+            {card(<Text style={{ color: colors.textPrimary, fontSize: 14, lineHeight: 20 }}>{generalNote}</Text>)}
+          </>
+        )}
+        <Text style={[styles.section, { color: colors.textSecondary }]}>{hiit ? 'BLOQUES' : 'EJERCICIOS'}</Text>
+        {card(
+          <View style={{ gap: 10 }}>
+            {exercises.length === 0 && <Text style={{ color: colors.textSecondary }}>Esta sesión no tiene ejercicios.</Text>}
+            {hiit ? exercises.map((b: any, bi: number) => (
+              <View key={bi} style={[styles.exercise, { borderColor: colors.border }]}>
+                <Text style={[styles.exName, { color: colors.textPrimary }]}>{b.name || `Bloque ${bi + 1}`}</Text>
+                {!!b.sets && <Text style={{ color: colors.textSecondary, fontSize: 12 }}>{b.sets} rondas</Text>}
+                {(b.hiit_exercises || []).map((he: any, ei: number) => (
+                  <View key={ei} accessibilityLabel={`Ejercicio ${he.name}`} style={[styles.hiitEx, { borderTopColor: colors.border }]}>
+                    <Text style={{ color: colors.textPrimary, fontWeight: '800' }}>{he.name} <Text style={{ color: colors.textSecondary, fontWeight: '600' }}>{hiitTarget(he)}</Text></Text>
+                    {!!plannedNote(he) && <Text style={[styles.note, { color: colors.textSecondary, backgroundColor: colors.surfaceHighlight }]}>Nota: {plannedNote(he)}</Text>}
+                  </View>
+                ))}
+              </View>
+            )) : exercises.map((ex: any, i: number) => (
+              <View key={i} accessibilityLabel={`Ejercicio ${ex.name}`} style={[styles.exercise, { borderColor: colors.border }]}>
+                <Text style={[styles.exName, { color: colors.textPrimary }]}>{i + 1}. {ex.name}</Text>
+                {!!strengthTarget(ex) && <Text style={{ color: colors.textSecondary, fontSize: 13, marginTop: 2 }}>{strengthTarget(ex)}</Text>}
+                {!!plannedNote(ex) && <Text style={[styles.note, { color: colors.textSecondary, backgroundColor: colors.surfaceHighlight }]}>Nota: {plannedNote(ex)}</Text>}
+              </View>
+            ))}
+          </View>
+        )}
+        {(videos.length > 0 || focus === 'videos') && renderVideos()}
+        {canStart && (
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Empezar la sesión" onPress={startSession} style={[styles.primaryBtn, { backgroundColor: '#10B981', marginTop: 18 }]}>
+            <Ionicons name="play" size={18} color="#FFF" />
+            <Text style={{ color: '#FFF', fontWeight: '900', fontSize: 16 }}>Empezar</Text>
+          </TouchableOpacity>
+        )}
+        {isTrainer && (
+          <TouchableOpacity accessibilityRole="button" onPress={() => router.push(`/edit-workout?workoutId=${workout.id}` as any)}
+            style={[styles.secondaryBtn, { borderColor: colors.primary }]}>
+            <Ionicons name="create-outline" size={18} color={colors.primary} />
+            <Text style={{ color: colors.primary, fontWeight: '800' }}>Editar la sesión</Text>
+          </TouchableOpacity>
+        )}
+      </>
+    );
+  };
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={['top', 'left', 'right']}>
@@ -134,24 +233,24 @@ export default function WorkoutSummaryScreen() {
           <Ionicons name="arrow-back" size={20} color={colors.textPrimary} />
           <Text style={{ color: colors.textPrimary, fontWeight: '800' }}>Inicio</Text>
         </TouchableOpacity>
-        <Text style={[styles.topTitle, { color: colors.textPrimary }]} numberOfLines={1}>Resumen de la sesión</Text>
+        <Text style={[styles.topTitle, { color: colors.textPrimary }]} numberOfLines={1}>{isPlanned ? 'Sesión programada' : 'Resumen de la sesión'}</Text>
       </View>
 
       {loading ? <ActivityIndicator size="large" color={colors.primary} style={{ marginTop: 60 }} /> : (
-        <ScrollView contentContainerStyle={styles.body} refreshControl={<RefreshControl refreshing={false} onRefresh={load} />}>
+        <ScrollView ref={scrollRef} contentContainerStyle={styles.body} refreshControl={<RefreshControl refreshing={false} onRefresh={load} />}>
           {!!error && <Text style={{ color: colors.error, fontWeight: '700', marginBottom: 12 }}>{error}</Text>}
           {workout && (
             <>
-              <Text style={[styles.athlete, { color: colors.textSecondary }]}>{workout.athlete_name}</Text>
+              {isTrainer && <Text style={[styles.athlete, { color: colors.textSecondary }]}>{workout.athlete_name}</Text>}
               <Text style={[styles.title, { color: colors.textPrimary }]}>{workout.title}</Text>
               <Text style={{ color: colors.textSecondary, marginBottom: 14 }}>{friendlyDate(workout.date)}</Text>
 
               {skipped ? card(
                 <View style={{ gap: 6 }}>
-                  <Text style={{ color: '#B91C1C', fontWeight: '900', fontSize: 16 }}>⏭️ No la ha hecho</Text>
+                  <Text style={{ color: '#B91C1C', fontWeight: '900', fontSize: 16 }}>⏭️ {isTrainer ? 'No la ha hecho' : 'No la hiciste'}</Text>
                   <Text style={{ color: colors.textPrimary, fontSize: 15 }}>{reason ? `Motivo: ${reason}` : 'No ha indicado el motivo.'}</Text>
                 </View>, { borderColor: '#FCA5A5' })
-              : !workout.completed ? card(<Text style={{ color: colors.textSecondary }}>{firstName} aún no ha terminado esta sesión.</Text>)
+              : isPlanned ? renderPlanned()
               : (
                 <>
                   <Text style={[styles.section, { color: colors.textSecondary }]}>FORMULARIO FINAL</Text>
@@ -174,15 +273,7 @@ export default function WorkoutSummaryScreen() {
                   <Text style={[styles.section, { color: colors.textSecondary }]}>{isHiit ? 'BLOQUES Y RONDAS' : 'EJERCICIOS'}</Text>
                   {card(<View style={{ gap: 10 }}>{isHiit ? renderHiit() : renderStrength()}</View>)}
 
-                  <Text style={[styles.section, { color: colors.textSecondary }]}>VÍDEOS DE TÉCNICA ({videos.length})</Text>
-                  {videos.length === 0
-                    ? card(<Text style={{ color: colors.textSecondary }}>No ha subido vídeos en esta sesión.</Text>)
-                    : videos.map(v => (
-                      <View key={v.id} style={{ marginBottom: 12 }}>
-                        <TechniqueVideoCard video={v} colors={colors} currentUser={user ? { id: user.id, role: user.role } : null}
-                          onChange={nv => setVideos(prev => (nv ? prev.map(x => (x.id === nv.id ? nv : x)) : prev.filter(x => x.id !== v.id)))} />
-                      </View>
-                    ))}
+                  {renderVideos()}
 
                   {user?.role === 'trainer' && (
                     <TouchableOpacity accessibilityRole="button" onPress={() => router.push(`/training-mode?workoutId=${workout.id}` as any)}
