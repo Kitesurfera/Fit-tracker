@@ -100,3 +100,24 @@ def test_long_video_in_parts_kept_together_and_notified_once(client, world, sent
     client.post("/api/videos", headers=auth(A), json={"url": VID.format("nuevo"), "workout_id": wid, "exercise_name": "Sentadilla", "exercise_key": "0"})
     vids = client.get(f"/api/videos?workout_id={wid}", headers=auth(T)).json()
     assert [v["url"] for v in vids] == [VID.format("nuevo")] and sorted(cloud) == ["clip_g1_1", "clip_g1_2", "clip_g1_3"]
+
+
+def test_delete_one_and_all_notifications_only_own(client, world, sent):
+    T, A, aid = world["trainer"], world["athlete"], world["athlete_id"]
+    for title in ("Lunes", "Martes", "Miércoles"):
+        client.post("/api/workouts", headers=auth(T), json={"title": title, "date": TODAY, "exercises": [], "athlete_id": aid})
+    items = inbox(client, A)["items"]
+    assert len(items) == 3
+    # Nadie puede borrar avisos de otra persona
+    assert client.delete(f"/api/notifications/{items[0]['id']}", headers=auth(T)).status_code == 404
+    # Borrar uno
+    r = client.delete(f"/api/notifications/{items[0]['id']}", headers=auth(A))
+    assert r.status_code == 200 and r.json() == {"status": "deleted", "unread": 2}
+    assert [i["id"] for i in inbox(client, A)["items"]] == [i["id"] for i in items[1:]]
+    assert client.delete(f"/api/notifications/{items[0]['id']}", headers=auth(A)).status_code == 404
+    # Borrar todos: solo los suyos (los del entrenador siguen)
+    client.put(f"/api/workouts/{items[1]['url'].split('id=')[1].split('&')[0]}", headers=auth(A), json={"completed": True, "completion_data": {"rpe": 6}})
+    assert len(inbox(client, T)["items"]) == 1
+    assert client.delete("/api/notifications", headers=auth(A)).json() == {"deleted": 2, "unread": 0}
+    assert inbox(client, A) == {"items": [], "unread": 0}
+    assert len(inbox(client, T)["items"]) == 1

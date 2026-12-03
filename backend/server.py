@@ -760,6 +760,18 @@ async def read_notifications(data: NotificationsRead, user=Depends(get_current_u
     await db.notifications.update_many(query, {"$set": {"read": True}})
     return {"unread": await db.notifications.count_documents({"user_id": user['id'], "read": False})}
 
+@api_router.delete("/notifications/{notification_id}")
+async def delete_notification(notification_id: str, user=Depends(get_current_user)):
+    result = await db.notifications.delete_one({"id": notification_id, "user_id": user['id']})
+    if not result.deleted_count:
+        raise HTTPException(status_code=404, detail="Notificación no encontrada")
+    return {"status": "deleted", "unread": await db.notifications.count_documents({"user_id": user['id'], "read": False})}
+
+@api_router.delete("/notifications")
+async def delete_all_notifications(user=Depends(get_current_user)):
+    result = await db.notifications.delete_many({"user_id": user['id']})
+    return {"deleted": result.deleted_count, "unread": 0}
+
 @api_router.post("/push/test")
 async def push_test(user=Depends(get_current_user)):
     devices = await db.push_subscriptions.count_documents({"user_id": user['id']})

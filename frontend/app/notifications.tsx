@@ -1,7 +1,8 @@
 // Bandeja de notificaciones (la campana de Inicio): todos los avisos de los últimos 60 días, aunque el móvil
 // no tuviera las notificaciones activadas. Al tocar uno se abre su detalle (resumen de la sesión, bienestar…).
+// Cada aviso se puede borrar con su papelera, o todos a la vez con «Borrar todas».
 import React, { useCallback, useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, FlatList, RefreshControl, ActivityIndicator } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, FlatList, RefreshControl, ActivityIndicator, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
@@ -70,6 +71,23 @@ export default function NotificationsScreen() {
     try { await api.markNotificationsRead(); } catch {}
     notificationsChanged();
   };
+  const removeItem = (n: any) => {
+    setItems(prev => prev.filter(x => x.id !== n.id));
+    if (!n.read) setUnread(u => Math.max(0, u - 1));
+    api.deleteNotification(n.id).catch(() => {}).finally(notificationsChanged);
+  };
+  const removeAll = () => Alert.alert('Borrar notificaciones', '¿Borrar todas tus notificaciones? No se puede deshacer.', [
+    { text: 'Cancelar', style: 'cancel' },
+    {
+      text: 'Borrar todas', style: 'destructive', onPress: async () => {
+        const before = items;
+        setItems([]); setUnread(0);
+        try { await api.deleteAllNotifications(); }
+        catch { setItems(before); setError('No se pudieron borrar. Comprueba la conexión y vuelve a intentarlo.'); }
+        notificationsChanged();
+      },
+    },
+  ]);
   const goHome = () => { try { (router as any).dismissTo('/home'); } catch { router.replace('/home'); } };
 
   return (
@@ -83,6 +101,13 @@ export default function NotificationsScreen() {
         {unread > 0 && (
           <TouchableOpacity accessibilityRole="button" accessibilityLabel="Marcar todas como leídas" onPress={readAll}>
             <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 13 }}>Marcar leídas</Text>
+          </TouchableOpacity>
+        )}
+        {items.length > 0 && (
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Borrar todas las notificaciones" onPress={removeAll}
+            style={[styles.clearAll, { backgroundColor: '#EF444415' }]}>
+            <Ionicons name="trash-outline" size={16} color="#EF4444" />
+            <Text style={{ color: '#EF4444', fontWeight: '800', fontSize: 13 }}>Borrar todas</Text>
           </TouchableOpacity>
         )}
       </View>
@@ -102,17 +127,20 @@ export default function NotificationsScreen() {
           renderItem={({ item: n }) => {
             const st = EVENT_STYLE[n.event] || { icon: 'notifications', color: colors.primary };
             return (
-              <TouchableOpacity accessibilityRole="button" accessibilityLabel={`${n.read ? '' : 'Sin leer: '}${n.title}`} onPress={() => openItem(n)}
-                style={[styles.item, { backgroundColor: n.read ? colors.surface : colors.primary + '0F', borderColor: n.read ? colors.border : colors.primary + '55' }]}>
-                <View style={[styles.icon, { backgroundColor: st.color + '18' }]}><Ionicons name={st.icon} size={20} color={st.color} /></View>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: colors.textPrimary, fontWeight: n.read ? '700' : '900', fontSize: 14 }}>{n.title}</Text>
-                  {!!n.body && <Text style={{ color: colors.textSecondary, fontSize: 13, marginTop: 2, lineHeight: 18 }} numberOfLines={3}>{n.body}</Text>}
-                  <Text style={{ color: colors.textSecondary, fontSize: 11, marginTop: 4 }}>{whenLabel(n.created_at)}</Text>
-                </View>
-                {!n.read && <View style={[styles.dot, { backgroundColor: colors.primary }]} />}
-                <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
-              </TouchableOpacity>
+              <View style={[styles.item, { backgroundColor: n.read ? colors.surface : colors.primary + '0F', borderColor: n.read ? colors.border : colors.primary + '55' }]}>
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel={`${n.read ? '' : 'Sin leer: '}${n.title}`} onPress={() => openItem(n)} style={styles.itemMain}>
+                  <View style={[styles.icon, { backgroundColor: st.color + '18' }]}><Ionicons name={st.icon} size={20} color={st.color} /></View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: colors.textPrimary, fontWeight: n.read ? '700' : '900', fontSize: 14 }}>{n.title}</Text>
+                    {!!n.body && <Text style={{ color: colors.textSecondary, fontSize: 13, marginTop: 2, lineHeight: 18 }} numberOfLines={3}>{n.body}</Text>}
+                    <Text style={{ color: colors.textSecondary, fontSize: 11, marginTop: 4 }}>{whenLabel(n.created_at)}</Text>
+                  </View>
+                  {!n.read && <View style={[styles.dot, { backgroundColor: colors.primary }]} />}
+                </TouchableOpacity>
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Borrar notificación: ${n.title}`} onPress={() => removeItem(n)} hitSlop={8} style={styles.trash}>
+                  <Ionicons name="trash-outline" size={19} color={colors.textSecondary} />
+                </TouchableOpacity>
+              </View>
             );
           }}
         />
@@ -126,7 +154,10 @@ const styles = StyleSheet.create({
   homeBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 9, paddingHorizontal: 12, borderRadius: 12 },
   title: { fontSize: 17, fontWeight: '900', flex: 1 },
   list: { padding: 14, gap: 10, width: '100%', maxWidth: 760, alignSelf: 'center' },
-  item: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderRadius: 14, padding: 12 },
+  item: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 14, paddingVertical: 12, paddingLeft: 12, paddingRight: 4 },
+  itemMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  trash: { padding: 10, borderRadius: 10 },
+  clearAll: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 10 },
   icon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   dot: { width: 10, height: 10, borderRadius: 5 },
   empty: { alignItems: 'center', paddingVertical: 60 },
