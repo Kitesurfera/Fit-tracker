@@ -17,7 +17,8 @@ import { api } from '../src/api';
 import { useAuth } from '../src/context/AuthContext';
 import TimerRing from '../src/components/training/TimerRing';
 import TimerControls from '../src/components/training/TimerControls';
-import VideoUploader, { UploadedVideoGroup } from '../src/components/VideoUploader';
+import VideoUploader from '../src/components/VideoUploader';
+import { UploadedVideo } from '../src/utils/cloudinaryVideo';
 import TechniqueVideoPlayer from '../src/components/TechniqueVideoPlayer';
 import { localDateStr } from '../src/utils/dates';
 import { goBack } from '../src/utils/navigation';
@@ -1010,22 +1011,15 @@ export default function TrainingModeScreen() {
   };
 
   // El vídeo se guarda en el servidor nada más subirlo (aunque no se termine la sesión)
-  // Un vídeo largo llega dividido en partes (meta.parts): se guardan todas con el mismo grupo, en orden
-  const handleVideoUploaded = async (key: string, url: string, meta?: UploadedVideoGroup) => {
+  const handleVideoUploaded = async (key: string, url: string, meta?: UploadedVideo) => {
     setRecordedVideos(prev => ({ ...prev, [key]: url }));
     if (!url || !workout) return;
-    const parts = meta?.parts?.length ? meta.parts : [{ url, publicId: meta?.publicId }];
     try {
-      const ids: string[] = [];
-      for (let i = 0; i < parts.length; i++) {
-        const saved = await api.saveTechniqueVideo({
-          url: parts[i].url, public_id: parts[i].publicId, athlete_id: workout.athlete_id, workout_id: workout.id,
-          exercise_name: exerciseNameForKey(key), exercise_key: key,
-          ...(parts.length > 1 ? { group_id: meta?.groupId, part: i + 1, parts: parts.length } : {}),
-        });
-        if (saved?.id) ids.push(saved.id);
-      }
-      setVideoIds(prev => ({ ...prev, [key]: ids }));
+      const saved = await api.saveTechniqueVideo({
+        url, public_id: meta?.publicId, athlete_id: workout.athlete_id, workout_id: workout.id,
+        exercise_name: exerciseNameForKey(key), exercise_key: key,
+      });
+      if (saved?.id) setVideoIds(prev => ({ ...prev, [key]: [saved.id] }));
     } catch (e) {
       // Sin conexión: el vídeo queda en la sesión y se guardará al terminarla
       console.log('No se pudo registrar el vídeo ahora:', e);
@@ -1034,7 +1028,7 @@ export default function TrainingModeScreen() {
 
   const handleVideoDeleted = async (key: string) => {
     try {
-      for (const id of videoIds[key] || []) await api.deleteTechniqueVideo(id); // todas sus partes
+      for (const id of videoIds[key] || []) await api.deleteTechniqueVideo(id); // (los vídeos antiguos podían tener varias partes)
       setRecordedVideos(prev => ({ ...prev, [key]: '' }));
       setVideoIds(prev => { const next = { ...prev }; delete next[key]; return next; });
     } catch (e: any) {
@@ -1050,7 +1044,6 @@ export default function TrainingModeScreen() {
           <Text style={{ color: colors.textSecondary, fontSize: 13, marginTop: -6 }}>{exerciseNameForKey(key)}</Text>
           <VideoUploader
             variant="full"
-            allowParts
             currentVideo={displayVideos[key]}
             onUploadSuccess={(url, meta) => handleVideoUploaded(key, url, meta)}
             onDelete={() => Alert.alert('Eliminar vídeo', '¿Seguro que quieres borrar este vídeo?', [

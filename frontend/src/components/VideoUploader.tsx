@@ -4,117 +4,46 @@ import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import {
   uploadVideoFile, uploadVideoNative, pickVideoFileWeb, isTouchDevice, videoPosterUrl, prepareVideoForPlayback,
-  MAX_VIDEO_MB, UploadedVideo, formatMB,
+  UploadedVideo, formatMB,
 } from '../utils/cloudinaryVideo';
-import { planVideo, primeVideoElement, videoLimits, CancelledError, CancelToken, VideoStage } from '../utils/videoPrep';
+import {
+  readTrimSource, needsTrim, buildClip, probeDuration, videoLimits, clock, seconds,
+  CancelledError, CancelToken, TrimSource, ClipPlan,
+} from '../utils/videoTrim';
+import VideoTrimEditor from './VideoTrimEditor';
 
-// Subir un vídeo de técnica: grabarlo en el momento o elegir uno ya grabado, con barra de progreso.
-// Vídeos de hasta 2 minutos. Si pesa demasiado se comprime en el móvil antes de subirlo y, donde se permite
-// (allowParts), uno más largo se divide en partes de 2 minutos que se guardan juntas para el mismo ejercicio.
+// Subir un vídeo de técnica: grabarlo en el momento o elegir uno ya grabado (puede durar varios minutos).
+// Si dura más de 30 segundos (o pesa demasiado), se abre un editor para elegir el tramo que se envía.
+// El tramo se sube tal cual, sin comprimirlo ni dividirlo: misma calidad que el original.
 // El archivo va a la nube (Cloudinary) y luego se reproduce en una versión compatible con cualquier dispositivo.
-
-export type UploadedVideoGroup = UploadedVideo & { groupId?: string; parts?: UploadedVideo[] };
 
 interface VideoUploaderProps {
   currentVideo: string | null;
-  onUploadSuccess: (url: string, meta?: UploadedVideoGroup) => void;
+  onUploadSuccess: (url: string, meta?: UploadedVideo) => void;
   colors: any;
   readOnly?: boolean;
   onPlay?: () => void;
   onDelete?: () => void;      // si no se pasa, borrar = onUploadSuccess('')
   variant?: 'compact' | 'full';
-  allowParts?: boolean;       // si dura más de 2 min, dividirlo en partes (si no, se sube entero)
 }
 
-const newGroupId = () => `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-const stageText = (j: VideoStage) => {
-  const pct = Math.round(j.fraction * 100);
-  const part = j.parts > 1 ? `Parte ${j.part} de ${j.parts} · ` : '';
-  if (j.stage === 'analyzing') return 'Preparando el vídeo…';
-  if (j.stage === 'compressing') return `${part}Comprimiendo… ${pct}%`;
-  return pct < 100 ? `${part}Subiendo… ${pct}%` : `${part}Procesando…`;
-};
+type Job = { stage: 'reading' | 'uploading'; fraction: number };
 
-export default function VideoUploader({ currentVideo, onUploadSuccess, colors, readOnly = false, onPlay, onDelete, variant = 'compact', allowParts = false }: VideoUploaderProps) {
-  const [job, setJob] = useState<VideoStage | null>(null);
+export default function VideoUploader({ currentVideo, onUploadSuccess, colors, readOnly = false, onPlay, onDelete, variant = 'compact' }: VideoUploaderProps) {
+  const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [editing, setEditing] = useState<{ file: File; source: TrimSource } | null>(null);
   const tokenRef = useRef<CancelToken | null>(null);
   const uploading = job !== null;
   const full = variant === 'full';
 
-  const finish = (videos: UploadedVideo[], groupId?: string) => {
-    videos.forEach(v => prepareVideoForPlayback(v.url));
-    onUploadSuccess(videos[0].url, videos.length > 1 ? { ...videos[0], groupId, parts: videos } : videos[0]);
-  };
-
-  // Web: analizar → (comprimir / dividir) → subir cada parte. Las partes se preparan y suben de una en una.
-  const uploadWeb = async (file: File, token: CancelToken) => {
-    setJob({ stage: 'analyzing', fraction: 0, part: 1, parts: 1 });
-    const plan = await planVideo(file, { allowParts, token });
-    const uploaded: UploadedVideo[] = [];
-    let wholeInstead = false;
-    try {
-      for (let i = 0; i < plan.parts; i++) {
-        const base = { part: i + 1, parts: plan.parts };
-        if (plan.compress) setJob({ stage: 'compressing', fraction: 0, ...base });
-        let piece;
-        try {
-          piece = await plan.piece(i, f => setJob({ stage: 'compressing', fraction: f, ...base }));
-        } catch (e: any) {
-          // Si este móvil no consigue comprimirlo pero el original cabe en la nube, se sube entero
-          if (e instanceof CancelledError || i > 0 || file.size > videoLimits().safeUploadBytes) {
-            throw e instanceof CancelledError || e?.message?.startsWith('El móvil no ha dejado') ? e
-              : new Error(`${e?.message || 'No se pudo comprimir el vídeo.'} Si vuelve a fallar, recórtalo en la galería (2 minutos como máximo) o grábalo en 720p.`);
-          }
-          wholeInstead = true;
-          break;
-        }
-        setJob({ stage: 'uploading', fraction: 0, ...base });
-        uploaded.push(await uploadVideoFile(piece.blob, piece.name, f => setJob({ stage: 'uploading', fraction: f, ...base }), token));
-      }
-    } finally {
-      plan.close();
-    }
-    if (wholeInstead) {
-      setJob({ stage: 'uploading', fraction: 0, part: 1, parts: 1 });
-      uploaded.push(await uploadVideoFile(file, file.name, f => setJob({ stage: 'uploading', fraction: f, part: 1, parts: 1 }), token));
-      setNotice('Este móvil no ha podido dividir el vídeo, así que se ha subido entero.');
-    } else if (plan.compress) {
-      setNotice(plan.parts > 1
-        ? `Era un vídeo largo: se ha dividido en ${plan.parts} partes de 2 minutos como máximo.`
-        : `Era muy pesado (${formatMB(file.size)}): se ha comprimido antes de subirlo.`);
-    }
-    finish(uploaded, uploaded.length > 1 ? newGroupId() : undefined);
-  };
-
-  const pickAndUpload = async (camera: boolean) => {
-    setError(''); setNotice('');
+  // Ejecuta un paso (subir, recortar…) mostrando el progreso y los errores de la misma forma
+  const run = async (work: (token: CancelToken) => Promise<void>) => {
     const token: CancelToken = { cancelled: false };
+    tokenRef.current = token;
     try {
-      if (Platform.OS === 'web') {
-        primeVideoElement(); // en el mismo toque: Safari (iPhone) solo deja reproducir vídeos tras un toque
-        const file = await pickVideoFileWeb(camera);
-        if (!file) return;
-        tokenRef.current = token;
-        await uploadWeb(file, token);
-      } else {
-        const perm = camera ? await ImagePicker.requestCameraPermissionsAsync() : await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (perm.status !== 'granted') { Alert.alert('Permiso denegado', camera ? 'Hace falta acceso a la cámara.' : 'Hace falta acceso a tus vídeos.'); return; }
-        // iPhone: el propio sistema lo exporta a 720p (mucho más ligero); máximo 2 minutos al grabar
-        const options = {
-          mediaTypes: ImagePicker.MediaTypeOptions.Videos, allowsEditing: false, quality: 0.7 as any, videoMaxDuration: 120,
-          videoExportPreset: ImagePicker.VideoExportPreset.H264_1280x720,
-        };
-        const result = camera ? await ImagePicker.launchCameraAsync(options) : await ImagePicker.launchImageLibraryAsync(options);
-        if (result.canceled || !result.assets?.length) return;
-        const asset = result.assets[0];
-        if (asset.fileSize && asset.fileSize > MAX_VIDEO_MB * 1024 * 1024) {
-          throw new Error(`El vídeo pesa ${formatMB(asset.fileSize)} y el máximo es ${MAX_VIDEO_MB} MB. Recórtalo o grábalo en 720p.`);
-        }
-        setJob({ stage: 'uploading', fraction: 0, part: 1, parts: 1 });
-        finish([await uploadVideoNative(asset.uri)]);
-      }
+      await work(token);
     } catch (e: any) {
       if (e instanceof CancelledError || token.cancelled) { setNotice('Subida cancelada. Puedes volver a intentarlo cuando quieras.'); return; }
       const msg = e?.message || 'No se pudo subir el vídeo.';
@@ -126,6 +55,77 @@ export default function VideoUploader({ currentVideo, onUploadSuccess, colors, r
     }
   };
 
+  const upload = async (blob: Blob, name: string, token: CancelToken) => {
+    setJob({ stage: 'uploading', fraction: 0 });
+    const video = await uploadVideoFile(blob, name, f => setJob({ stage: 'uploading', fraction: f }), token);
+    prepareVideoForPlayback(video.url);
+    onUploadSuccess(video.url, video);
+  };
+
+  // Web: leer el índice del vídeo → elegir tramo si hace falta → subir
+  const handleFileWeb = (file: File) => run(async (token) => {
+    const L = videoLimits();
+    setJob({ stage: 'reading', fraction: 0 });
+    const source = await readTrimSource(file);
+    if (source) {
+      if (needsTrim(source, L)) { setEditing({ file, source }); return; }
+      await upload(file, file.name, token);
+      return;
+    }
+    // No es un MP4/MOV (los de la cámara del móvil): no se puede recortar en la app
+    const duration = await probeDuration(file);
+    if (duration && duration > L.maxClipSeconds + 0.5) {
+      throw new Error(`El vídeo dura ${clock(duration)} y este formato no se puede recortar en la app. Recórtalo en la galería a ${L.maxClipSeconds} segundos como máximo y vuelve a subirlo.`);
+    }
+    if (file.size > L.maxUploadBytes) {
+      throw new Error(`El vídeo pesa ${formatMB(file.size)} (máximo ${Math.round(L.maxUploadBytes / 1048576)} MB). Grábalo en 1080p o 720p y vuelve a intentarlo.`);
+    }
+    await upload(file, file.name, token);
+  });
+
+  const confirmTrim = (plan: ClipPlan) => {
+    const current = editing;
+    setEditing(null);
+    if (!current) return;
+    run(async (token) => {
+      const { blob, name } = buildClip(current.source, plan, current.file, current.file.name);
+      await upload(blob, name, token);
+      setNotice(`Se ha subido el tramo del ${clock(plan.start)} al ${clock(plan.end)} (${seconds(plan.end - plan.start)}) con la calidad original.`);
+    });
+  };
+
+  const pickAndUpload = async (camera: boolean) => {
+    setError(''); setNotice('');
+    if (Platform.OS === 'web') {
+      const file = await pickVideoFileWeb(camera);
+      if (file) await handleFileWeb(file);
+      return;
+    }
+    await run(async () => {
+      const L = videoLimits();
+      const perm = camera ? await ImagePicker.requestCameraPermissionsAsync() : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (perm.status !== 'granted') { Alert.alert('Permiso denegado', camera ? 'Hace falta acceso a la cámara.' : 'Hace falta acceso a tus vídeos.'); return; }
+      // App nativa: el propio sistema enseña su editor para dejarlo en 30 s, y se sube sin recomprimir
+      const options = {
+        mediaTypes: ImagePicker.MediaTypeOptions.Videos, allowsEditing: true, quality: 1 as any,
+        videoMaxDuration: L.maxClipSeconds, videoExportPreset: ImagePicker.VideoExportPreset.Passthrough,
+      };
+      const result = camera ? await ImagePicker.launchCameraAsync(options) : await ImagePicker.launchImageLibraryAsync(options);
+      if (result.canceled || !result.assets?.length) return;
+      const asset = result.assets[0];
+      if (asset.duration && asset.duration / 1000 > L.maxClipSeconds + 1) {
+        throw new Error(`El vídeo dura ${clock(asset.duration / 1000)}. Recórtalo en la galería a ${L.maxClipSeconds} segundos como máximo y vuelve a subirlo.`);
+      }
+      if (asset.fileSize && asset.fileSize > L.maxUploadBytes) {
+        throw new Error(`El vídeo pesa ${formatMB(asset.fileSize)} (máximo ${Math.round(L.maxUploadBytes / 1048576)} MB). Grábalo en 1080p o 720p.`);
+      }
+      setJob({ stage: 'uploading', fraction: 0 });
+      const video = await uploadVideoNative(asset.uri);
+      prepareVideoForPlayback(video.url);
+      onUploadSuccess(video.url, video);
+    });
+  };
+
   const cancel = () => {
     const token = tokenRef.current;
     if (!token) return;
@@ -134,6 +134,10 @@ export default function VideoUploader({ currentVideo, onUploadSuccess, colors, r
   };
 
   const remove = () => (onDelete ? onDelete() : onUploadSuccess(''));
+
+  const editor = editing ? (
+    <VideoTrimEditor file={editing.file} source={editing.source} colors={colors} onCancel={() => setEditing(null)} onConfirm={confirmTrim} />
+  ) : null;
 
   // --- Solo ver ---
   if (readOnly) {
@@ -146,23 +150,18 @@ export default function VideoUploader({ currentVideo, onUploadSuccess, colors, r
     );
   }
 
-  // --- Preparando / comprimiendo / subiendo ---
+  // --- Leyendo / subiendo ---
   if (uploading && job) {
     const pct = Math.round(job.fraction * 100);
-    const text = stageText(job);
-    const compressing = job.stage === 'compressing';
+    const text = job.stage === 'reading' ? 'Abriendo el vídeo…' : pct < 100 ? `Subiendo… ${pct}%` : 'Procesando…';
     return full ? (
       <View style={{ gap: 8, width: '100%' }} accessibilityLabel={text}>
         <Text style={{ color: colors.textPrimary, fontWeight: '700' }}>{text}</Text>
         <View style={{ height: 10, borderRadius: 5, backgroundColor: colors.surfaceHighlight, overflow: 'hidden' }}>
-          <View style={{ width: `${job.stage === 'analyzing' ? 5 : pct}%`, height: '100%', backgroundColor: compressing ? '#8B5CF6' : colors.primary }} />
+          <View style={{ width: `${job.stage === 'reading' ? 5 : pct}%`, height: '100%', backgroundColor: colors.primary }} />
         </View>
-        <Text style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 17 }}>
-          {compressing
-            ? 'Es un vídeo pesado: lo estamos reduciendo para que suba rápido. Tarda más o menos lo que dura el vídeo. No bloquees la pantalla ni cambies de app.'
-            : 'No cierres esta pantalla hasta que termine.'}
-        </Text>
-        {Platform.OS === 'web' && (
+        <Text style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 17 }}>No cierres esta pantalla hasta que termine.</Text>
+        {Platform.OS === 'web' && job.stage === 'uploading' && (
           <TouchableOpacity accessibilityRole="button" accessibilityLabel="Cancelar la subida" onPress={cancel} style={{ alignSelf: 'flex-start', paddingVertical: 6 }}>
             <Text style={{ color: colors.error || '#EF4444', fontWeight: '800' }}>Cancelar</Text>
           </TouchableOpacity>
@@ -171,7 +170,7 @@ export default function VideoUploader({ currentVideo, onUploadSuccess, colors, r
     ) : (
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, padding: 8, backgroundColor: colors?.surfaceHighlight || '#EEE', borderRadius: 8 }} accessibilityLabel={text}>
         <ActivityIndicator size="small" color={colors?.primary || '#F59E0B'} />
-        <Text style={{ color: colors.textSecondary, fontSize: 12, fontWeight: '700' }}>{compressing ? `Comprimiendo ${pct}%` : job.stage === 'analyzing' ? '…' : `${pct}%`}</Text>
+        <Text style={{ color: colors.textSecondary, fontSize: 12, fontWeight: '700' }}>{job.stage === 'reading' ? '…' : `${pct}%`}</Text>
       </View>
     );
   }
@@ -187,6 +186,7 @@ export default function VideoUploader({ currentVideo, onUploadSuccess, colors, r
           <TouchableOpacity accessibilityRole="button" accessibilityLabel="Eliminar vídeo" onPress={remove} style={{ padding: 8, backgroundColor: '#EF444420', borderRadius: 8 }}>
             <Ionicons name="trash" size={20} color="#EF4444" />
           </TouchableOpacity>
+          {editor}
         </View>
       );
     }
@@ -212,6 +212,7 @@ export default function VideoUploader({ currentVideo, onUploadSuccess, colors, r
             <Text style={{ color: '#EF4444', fontWeight: '700' }}>Eliminar</Text>
           </TouchableOpacity>
         </View>
+        {editor}
       </View>
     );
   }
@@ -219,9 +220,12 @@ export default function VideoUploader({ currentVideo, onUploadSuccess, colors, r
   // --- Sin vídeo ---
   if (!full) {
     return (
-      <TouchableOpacity accessibilityRole="button" accessibilityLabel="Subir vídeo" onPress={() => pickAndUpload(false)} style={{ padding: 8, backgroundColor: colors?.surfaceHighlight || '#EEE', borderRadius: 8 }}>
-        <Ionicons name="videocam" size={20} color={colors?.textSecondary || '#888'} />
-      </TouchableOpacity>
+      <View>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel="Subir vídeo" onPress={() => pickAndUpload(false)} style={{ padding: 8, backgroundColor: colors?.surfaceHighlight || '#EEE', borderRadius: 8 }}>
+          <Ionicons name="videocam" size={20} color={colors?.textSecondary || '#888'} />
+        </TouchableOpacity>
+        {editor}
+      </View>
     );
   }
   const canRecord = isTouchDevice();
@@ -240,12 +244,11 @@ export default function VideoUploader({ currentVideo, onUploadSuccess, colors, r
         </TouchableOpacity>
       </View>
       <Text style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 17 }}>
-        {allowParts
-          ? 'Vídeos de hasta 2 minutos. Si pesa mucho, la app lo comprime; si dura más, lo divide en partes de 2 minutos. Se verá bien en cualquier móvil u ordenador.'
-          : 'Vídeos de hasta 2 minutos. Si pesa mucho, la app lo comprime antes de subirlo. Se verá bien en cualquier móvil u ordenador.'}
+        Puedes grabar varios minutos. Después eliges el tramo que quieres enviar (hasta {videoLimits().maxClipSeconds} segundos) y se sube tal cual, con su calidad original.
       </Text>
       {!!notice && <Text style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '600' }}>{notice}</Text>}
       {!!error && <Text style={{ color: colors.error || '#EF4444', fontSize: 13, fontWeight: '600' }}>{error}</Text>}
+      {editor}
     </View>
   );
 }
