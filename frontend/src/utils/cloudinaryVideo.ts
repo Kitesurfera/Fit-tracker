@@ -1,5 +1,5 @@
 import { Platform } from 'react-native';
-import { videoLimits, CancelledError, CancelToken } from './videoPrep';
+import { videoLimits, CancelledError, CancelToken } from './videoTrim';
 
 // Vídeos de técnica en Cloudinary (la "nube" donde se guardan los archivos).
 //
